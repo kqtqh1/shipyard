@@ -1,0 +1,48 @@
+[project]
+name = "shipyard"
+version = "0.1.0"
+description = "Multi-agent DevOps automation for GitHub: CI triage, PR review and policy-gated actions"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.27",
+    "pyjwt[crypto]>=2.8",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+# For the supervisor, agents and webhook server. Not imported by the initial build.
+agents = [
+    "langgraph>=0.2",
+    "litellm>=1.50",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
+dev = [
+    "pytest>=8.0",
+    "respx>=0.21",
+    "ruff==0.8.4",
+]
+
+[project.scripts]
+shipyard = "shipyard.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["shipyard*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: calls the real GitHub API; needs a configured GitHub App (run with -m live)",
+]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"

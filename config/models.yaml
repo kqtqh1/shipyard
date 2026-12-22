@@ -1,0 +1,9 @@
+# One LiteLLM model string per agent role ("<provider>/<model>"). Switching a role to another
+# provider is a config change only; set the matching API key in .env.
+# Not read yet: the supervisor and agents will use it once they are added.
+roles:
+  supervisor: groq/llama-3.3-70b-versatile     # summary comment text; routing itself is plain code
+  ci_triage: groq/llama-3.3-70b-versatile
+  pr_review: gemini/gemini-2.0-flash
+  # Assignment 4's LLM judge must be a different model from the ones under test.
+  judge: anthropic/claude-sonnet-5-5

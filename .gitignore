@@ -1,0 +1,22 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Local state (SQLite audit log, added later)
+*.db
+*.sqlite3
+
+# events/recorded/ is committed on purpose (needed for replay and Assignment 4); check it holds no tokens.
