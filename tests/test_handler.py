@@ -109,3 +109,62 @@ def test_live_mode_is_refused(settings, reader, gh):
     with pytest.raises(ValueError, match="dry_run"):
         run(sample("pull_request.opened.json"), "pull_request", settings, reader, dry_run=False)
     assert gh.calls.call_count == 0
+
+
+# --- CI triage integration ------------------------------------------------------------------
+
+def scripted_triage(*responses):
+    from triage_scenarios import ScriptedLLM
+
+    from shipyard.agents.ci_triage import CITriageAgent, TriageDeps
+    from shipyard.llm import TriageLimits
+
+    llm = ScriptedLLM(*responses)
+    return llm, lambda reader: CITriageAgent(TriageDeps(completion=llm, model="test/model",
+                                                        limits=TriageLimits(), reader=reader))
+
+
+def test_failed_job_is_triaged_and_only_reads_github(settings, reader, gh):
+    from triage_scenarios import submit
+
+    mock_pr(gh)
+    mock_failed_run(gh)
+    llm, make = scripted_triage(submit(
+        category="code_bug", confidence=0.9, root_cause="rounding truncates", suggested_fix="round half up",
+        evidence=["E       assert 235 == 236"], suspected_file="app/fees.py", suspected_line=10))
+    ctx = run(sample("workflow_run.completed.failure.json"), "workflow_run", settings, reader,
+              triage=make(reader)).context
+    (result,) = ctx.triage
+    assert (result.failing_job, result.failing_step, result.category) == ("test", "Run tests", "code_bug")
+    assert result.handoff.file == "app/fees.py"
+    assert [a.action for a in result.proposed_actions] == ["add_labels", "post_comment"]
+    assert [c.request.method for c in gh.calls if c.request.method != "GET"] == ["POST"]  # token mint only
+
+
+def test_draft_pr_reached_through_workflow_run_is_ignored(settings, reader, gh):
+    mock_pr(gh, draft=True)
+    result = run(sample("workflow_run.completed.failure.json"), "workflow_run", settings, reader)
+    assert result.status == "ignored" and result.reason == "draft pull request"
+
+
+def test_run_that_failed_before_any_job_is_triaged_without_llm(settings, reader, gh):
+    mock_pr(gh)
+    gh.get(repo_path(f"/actions/runs/{RUN_ID}/attempts/1")).respond(
+        200, json={"id": RUN_ID, "name": "CI", "status": "completed", "conclusion": "startup_failure",
+                   "run_attempt": 1})
+    gh.get(repo_path(f"/actions/runs/{RUN_ID}/attempts/1/jobs")).respond(200, json={"jobs": []})
+    llm, make = scripted_triage()
+    ctx = run(sample("workflow_run.completed.failure.json"), "workflow_run", settings, reader,
+              triage=make(reader)).context
+    (result,) = ctx.triage
+    assert result.category == "unknown" and llm.requests == []
+    assert [a.labels for a in result.proposed_actions] == [["needs-human-triage"]]
+
+
+def test_stale_workflow_run_is_not_triaged(settings, reader, gh):
+    mock_pr(gh, sha="4" * 40)  # the PR moved past the commit the failed run tested
+    mock_failed_run(gh)
+    llm, make = scripted_triage()
+    ctx = run(sample("workflow_run.completed.failure.json"), "workflow_run", settings, reader,
+              triage=make(reader)).context
+    assert ctx.stale is True and ctx.triage == [] and llm.requests == []

@@ -1,9 +1,24 @@
-# One LiteLLM model string per agent role ("<provider>/<model>"). Switching a role to another
-# provider is a config change only; set the matching API key in .env.
-# Not read yet: the supervisor and agents will use it once they are added.
+# Model per agent role, as LiteLLM "<provider>/<model>". Override one with SHIPYARD_MODEL_<ROLE>,
+# e.g. SHIPYARD_MODEL_CI_TRIAGE=groq/openai/gpt-oss-120b. Keys in .env: ANTHROPIC_API_KEY, GROQ_API_KEY.
 roles:
-  supervisor: groq/llama-3.3-70b-versatile     # summary comment text; routing itself is plain code
-  ci_triage: groq/llama-3.3-70b-versatile
-  pr_review: gemini/gemini-2.0-flash
-  # Assignment 4's LLM judge must be a different model from the ones under test.
-  judge: anthropic/claude-sonnet-5-5
+  supervisor: anthropic/claude-haiku-5-5
+  ci_triage: anthropic/claude-haiku-5-5
+  pr_review: anthropic/claude-haiku-5-5
+  judge: anthropic/claude-sonnet-5-5   # must differ from the models under test
+
+# Extra LiteLLM parameters per model. Unlisted models get none.
+model_params:
+  anthropic/claude-haiku-5-5:
+    thinking: {type: disabled}   # thinking blocks aren't replayed; no temperature (Haiku 5.5 rejects it)
+  groq/openai/gpt-oss-120b:
+    temperature: 0
+    reasoning_effort: low
+
+# CI triage limits. Confidence threshold and re-run rules come from .shipyard/policy.yaml.
+ci_triage:
+  max_tool_calls: 8        # then the model must answer
+  max_log_lines: 200       # reduced log sent to the model
+  max_log_chars: 12000
+  context_lines: 3         # lines kept around each error
+  max_jobs_per_run: 3
+  timeout_seconds: 60

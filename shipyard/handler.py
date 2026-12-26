@@ -1,14 +1,15 @@
 """`handle_event()`: the single entry point shared by the CLI, replay and (later) the webhook server.
 
-The initial build normalizes the event and gathers everything later steps decide on, using read-only
-GitHub calls only: the PR snapshot, CI runs for the head SHA (failed jobs, first failed step, job
-log) and the policy and labels from the default branch. It never writes to GitHub.
+It normalizes the event and gathers everything later steps decide on, using read-only GitHub calls
+only: the PR snapshot, CI runs for the head SHA (failed jobs, first failed step, job log) and the
+policy and labels from the default branch. When a triage agent is passed in, every failed job is
+triaged; the agent only returns proposed actions. Nothing here writes to GitHub.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel
 
@@ -85,6 +86,7 @@ class EventContext(BaseModel):
     policy: dict[str, Any] | None
     labels: list[dict[str, Any]] | None
     dry_run: bool
+    triage: list[Any] = []  # TriageResult per failed job (typed loosely to keep agents out of this module)
 
 
 class HandleResult(BaseModel):
@@ -102,6 +104,8 @@ def handle_event(
     settings: Settings,
     reader: GitHubReader,
     dry_run: bool = True,
+    triage: Callable[..., Any] | None = None,
+    triage_max_jobs: int = 3,
 ) -> HandleResult:
     if not dry_run:
         raise ValueError("live mode is not available yet: Shipyard only runs with dry_run=True")
@@ -123,6 +127,9 @@ def handle_event(
         log.info("resolved PR #%s from head SHA %s", normalized.pr_number, normalized.head_sha[:7])
 
     pr = fetch_pr_snapshot(reader, normalized.pr_number)
+    if pr.draft:  # pull_request events are filtered in normalize(); CI events reach here for drafts too
+        log.info("ignored delivery %s: PR #%s is a draft", delivery_id, pr.number)
+        return HandleResult(status="ignored", reason="draft pull request", delivery_id=delivery_id)
     stale = pr.head_sha != normalized.head_sha
     if stale:
         log.warning("PR #%s head moved %s -> %s", pr.number, normalized.head_sha[:7], pr.head_sha[:7])
@@ -141,6 +148,20 @@ def handle_event(
     context = EventContext(
         event=normalized, pr=pr, stale=stale, ci_runs=ci_runs, policy=policy, labels=labels, dry_run=dry_run
     )
+    if triage is not None and stale:
+        log.info("PR #%s: skipped triage, the event's commit %s is no longer the PR head",
+                 pr.number, normalized.head_sha[:7])
+    elif triage is not None:
+        for run in ci_runs:
+            jobs = run.failed_jobs
+            if not jobs and run.conclusion in FAILED_CONCLUSIONS:
+                # e.g. startup_failure from an invalid workflow file: no job ran, so there is no log.
+                jobs = [FailedJob(id=0, name="(no job ran)", conclusion=run.conclusion, html_url=run.html_url,
+                                  failed_step=None, failed_step_number=None, log=None)]
+            for job in jobs[:triage_max_jobs]:
+                context.triage.append(triage(job, run, pr, policy, labels))
+            if len(run.failed_jobs) > triage_max_jobs:
+                log.warning("run %s: triaged %d of %d failed jobs", run.id, triage_max_jobs, len(run.failed_jobs))
     log.info("dry-run: gathered context for PR #%s @ %s; no GitHub writes", pr.number, normalized.head_sha[:7])
     return HandleResult(status="processed", delivery_id=delivery_id, context=context)
 

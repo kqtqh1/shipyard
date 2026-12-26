@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import yaml
@@ -185,7 +186,9 @@ class GitHubReader:
 
     def get_file(self, path: str, ref: str | None = None) -> str | None:
         """Text of `path` at `ref` (default branch by default), or None if it does not exist."""
-        response = self._get(f"/contents/{path}", params={"ref": ref or self.default_branch}, accept=RAW_MEDIA)
+        response = self._get(
+            f"/contents/{quote(path, safe='/')}", params={"ref": ref or self.default_branch}, accept=RAW_MEDIA
+        )
         if response.status_code == 404:
             return None
         if response.is_error:

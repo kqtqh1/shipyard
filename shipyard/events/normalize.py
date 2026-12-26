@@ -98,8 +98,9 @@ def _normalize_workflow_run(
     if event.action not in RUN_ACTIONS:
         return Ignored(f"workflow_run action {event.action!r} is not handled")
     run = event.workflow_run
-    # pull_requests is empty for fork PRs; handle_event then looks the PR up by head SHA.
-    pr_number = run.pull_requests[0].number if run.pull_requests else None
+    # pull_requests is empty for fork PRs, and can list PRs of other repositories that share the head
+    # branch. Keep only PRs on the target; with none, handle_event looks the PR up by head SHA.
+    pr_number = next((p.number for p in run.pull_requests if p.targets(target_repo)), None)
     return NormalizedEvent(
         delivery_id=delivery_id,
         kind="workflow_run",

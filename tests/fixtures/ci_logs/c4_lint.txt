@@ -1,0 +1,67 @@
+2026-12-21T10:05:00.0137000Z Current runner version: '2.321.0'
+2026-12-21T10:05:00.0274000Z ##[group]Operating System
+2026-12-21T10:05:00.0411000Z Ubuntu
+2026-12-21T10:05:00.0548000Z 24.04.1
+2026-12-21T10:05:00.0685000Z LTS
+2026-12-21T10:05:00.0822000Z ##[endgroup]
+2026-12-21T10:05:00.0959000Z ##[group]Runner Image
+2026-12-21T10:05:00.1096000Z Image: ubuntu-24.04
+2026-12-21T10:05:00.1233000Z Version: 20261215.1.0
+2026-12-21T10:05:00.1370000Z ##[endgroup]
+2026-12-21T10:05:00.1507000Z Prepare workflow directory
+2026-12-21T10:05:00.1644000Z Prepare all required actions
+2026-12-21T10:05:00.1781000Z Getting action download info
+2026-12-21T10:05:00.1918000Z Download action repository 'actions/checkout@v4' (SHA:11bd71901bbe5b1630ceea73d27597364c9af683)
+2026-12-21T10:05:00.2055000Z Download action repository 'actions/setup-python@v5' (SHA:0b93645e9fea7318ecaed2b359559ac225c90a2b)
+2026-12-21T10:05:00.2192000Z Complete job name: lint
+2026-12-21T10:05:00.2329000Z ##[group]Run actions/checkout@v4
+2026-12-21T10:05:00.2466000Z ##[endgroup]
+2026-12-21T10:05:00.2603000Z Syncing repository: YOUR_USER/payouts-lite
+2026-12-21T10:05:00.2740000Z Getting Git version info
+2026-12-21T10:05:00.2877000Z Temporarily overriding HOME='/home/runner/work/_temp/6f0e' before making global git config changes
+2026-12-21T10:05:00.3014000Z Fetching the repository
+2026-12-21T10:05:00.3151000Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +5d1c0a7e:refs/remotes/pull/14/merge
+2026-12-21T10:05:00.3288000Z Checking out the ref
+2026-12-21T10:05:00.3425000Z HEAD is now at 5d1c0a7 Merge into 1f2e3d4
+2026-12-21T10:05:00.3562000Z ##[group]Run actions/setup-python@v5
+2026-12-21T10:05:00.3699000Z ##[endgroup]
+2026-12-21T10:05:00.3836000Z Installed versions
+2026-12-21T10:05:00.3973000Z Successfully set up CPython (3.12.8)
+2026-12-21T10:05:00.4110000Z ##[group]Run pip install ruff==0.8.4
+2026-12-21T10:05:00.4247000Z [36;1mpip install ruff==0.8.4[0m
+2026-12-21T10:05:00.4384000Z ##[endgroup]
+2026-12-21T10:05:00.4521000Z Successfully installed ruff-0.8.4
+2026-12-21T10:05:00.4658000Z ##[group]Run ruff check .
+2026-12-21T10:05:00.4795000Z [36;1mruff check .[0m
+2026-12-21T10:05:00.4932000Z ##[endgroup]
+2026-12-21T10:05:00.5069000Z src/payouts/settlement.py:11:1: E402 Module level import not at top of file
+2026-12-21T10:05:00.5206000Z    |
+2026-12-21T10:05:00.5343000Z  9 |         day += timedelta(days=1)
+2026-12-21T10:05:00.5480000Z 10 |     return day
+2026-12-21T10:05:00.5617000Z 11 | import os
+2026-12-21T10:05:00.5754000Z    | ^^^^^^^^^ E402
+2026-12-21T10:05:00.5891000Z    |
+2026-12-21T10:05:00.6028000Z 
+2026-12-21T10:05:00.6165000Z src/payouts/settlement.py:11:8: F401 [*] `os` imported but unused
+2026-12-21T10:05:00.6302000Z    |
+2026-12-21T10:05:00.6439000Z  9 |         day += timedelta(days=1)
+2026-12-21T10:05:00.6576000Z 10 |     return day
+2026-12-21T10:05:00.6713000Z 11 | import os
+2026-12-21T10:05:00.6850000Z    |        ^^ F401
+2026-12-21T10:05:00.6987000Z    |
+2026-12-21T10:05:00.7124000Z    = help: Remove unused import: `os`
+2026-12-21T10:05:00.7261000Z 
+2026-12-21T10:05:00.7398000Z src/payouts/settlement.py:15:21: E711 Comparison to `None` should be `cond is None`
+2026-12-21T10:05:00.7535000Z    |
+2026-12-21T10:05:00.7672000Z 14 | def is_missing(value):
+2026-12-21T10:05:00.7809000Z 15 |     return value == None
+2026-12-21T10:05:00.7946000Z    |                     ^^^^ E711
+2026-12-21T10:05:00.8083000Z    |
+2026-12-21T10:05:00.8220000Z    = help: Replace with `cond is None`
+2026-12-21T10:05:00.8357000Z 
+2026-12-21T10:05:00.8494000Z Found 3 errors.
+2026-12-21T10:05:00.8631000Z [*] 1 fixable with the `--fix` option (1 hidden fix can be enabled with the `--unsafe-fixes` option).
+2026-12-21T10:05:00.8768000Z ##[error]Process completed with exit code 1.
+2026-12-21T10:05:00.8905000Z ##[group]Post job cleanup.
+2026-12-21T10:05:00.9042000Z ##[endgroup]
+2026-12-21T10:05:00.9179000Z Cleaning up orphan processes

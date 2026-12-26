@@ -90,3 +90,13 @@ def test_infer_event_name():
     assert infer_event_name(sample("workflow_run.completed.failure.json")) == "workflow_run"
     assert infer_event_name(sample("pull_request.opened.json")) == "pull_request"
     assert infer_event_name({"zen": "hi"}) is None
+
+
+def test_workflow_run_pr_from_another_repository_is_not_trusted():
+    payload = sample("workflow_run.completed.failure.json")
+    fork_pr = {"number": 3, "base": {"ref": "main", "repo": {"url": "https://api.github.com/repos/fork/your-repo"}}}
+    own_pr = {"number": 8, "base": {"ref": "main", "repo": {"url": f"https://api.github.com/repos/{REPO}"}}}
+    payload["workflow_run"]["pull_requests"] = [fork_pr]
+    assert norm("workflow_run", payload).pr_number is None  # falls back to the head-SHA lookup
+    payload["workflow_run"]["pull_requests"] = [fork_pr, own_pr]
+    assert norm("workflow_run", payload).pr_number == 8

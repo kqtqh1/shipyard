@@ -1,7 +1,8 @@
 """Shipyard command line.
 
-    shipyard run --pr 12 --dry-run          gather context for one PR through handle_event()
-    shipyard run --pr 12 --dry-run --json   ... and print the full context as JSON
+    shipyard run --pr 12 --dry-run              gather context for one PR and triage its failed CI jobs
+    shipyard run --pr 12 --dry-run --json       ... and print everything as JSON
+    shipyard run --pr 12 --dry-run --no-triage  ... without calling the LLM
 
 Shipyard currently runs in dry-run only: there is no flag that enables GitHub writes.
 """
@@ -16,9 +17,11 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
+from shipyard.agents.ci_triage import CITriageAgent, TriageDeps
 from shipyard.config import ConfigError, Settings, load_settings, setup_logging
 from shipyard.github import GitHubAppAuth, GitHubError, GitHubReader
 from shipyard.handler import HandleResult, handle_event
+from shipyard.llm import Completion, litellm_completion, load_models_config
 
 log = logging.getLogger("shipyard.cli")
 
@@ -39,7 +42,16 @@ def synthetic_pr_event(pull: dict, number: int) -> dict:
     }
 
 
-def cmd_run(args: argparse.Namespace, settings: Settings, reader: GitHubReader) -> HandleResult:
+def build_triage(reader: GitHubReader, completion: Completion = litellm_completion) -> CITriageAgent:
+    config = load_models_config()
+    model = config.model_for("ci_triage")
+    return CITriageAgent(TriageDeps(completion=completion, model=model, limits=config.ci_triage, reader=reader,
+                                    model_params=config.params_for(model)))
+
+
+def cmd_run(
+    args: argparse.Namespace, settings: Settings, reader: GitHubReader, triage: CITriageAgent | None = None
+) -> HandleResult:
     pull = reader.get_pull(args.pr)
     delivery_id = f"cli-pr{args.pr}-{pull['head']['sha'][:12]}"
     return handle_event(
@@ -49,6 +61,8 @@ def cmd_run(args: argparse.Namespace, settings: Settings, reader: GitHubReader) 
         settings=settings,
         reader=reader,
         dry_run=True,
+        triage=triage,
+        triage_max_jobs=triage.deps.limits.max_jobs_per_run if triage else 0,
     )
 
 
@@ -73,7 +87,30 @@ def format_summary(result: HandleResult) -> str:
             lines.append(f"      failed job {job.name!r}, first failed step {job.failed_step!r} ({log_info})")
     lines.append(f"  policy.yaml on default branch: {'loaded' if ctx.policy else 'MISSING'}")
     lines.append(f"  labels.yml on default branch: {f'{len(ctx.labels)} labels' if ctx.labels else 'MISSING'}")
-    lines.append("  no GitHub writes were made (dry-run)")
+    for t in ctx.triage:
+        lines.append(f"  triage of job {t.failing_job!r}: {t.category} ({t.confidence:.2f}"
+                     f"{'' if t.acted else ', not acted on'}) via {t.model}, {t.tool_calls_used} tool calls, "
+                     f"{sum(c.total_tokens or 0 for c in t.trace)} tokens")
+        lines.append(f"    root cause: {t.root_cause}")
+        if t.suspected_file:
+            lines.append(f"    suspected: {t.suspected_file}:{t.suspected_line or '?'}"
+                         f"{' (changed by this PR)' if t.suspected_file_in_pr else ''}")
+        if t.failing_test:
+            lines.append(f"    failing test: {t.failing_test}")
+        if t.conflicting_pins:
+            lines.append(f"    conflicting pins: {', '.join(t.conflicting_pins)}")
+        if t.lint_rules:
+            lines.append(f"    lint rules: {', '.join(t.lint_rules)}"
+                         f"{f' (fix: {t.fix_command})' if t.fix_command else ''}")
+        if t.suggested_fix:
+            lines.append(f"    suggested fix: {t.suggested_fix}")
+        for action in t.proposed_actions:
+            detail = ", ".join(action.labels) or (f"run {action.run_id}" if action.run_id else "comment")
+            lines.append(f"    proposed {action.action}: {detail}")
+        if t.handoff:
+            lines.append(f"    handoff to PR review: {t.handoff.file}:{t.handoff.line or '?'}")
+        lines += [f"    note: {note}" for note in t.notes]
+    lines.append("  no GitHub writes were made (dry-run): actions above are proposals only")
     return "\n".join(lines)
 
 
@@ -86,10 +123,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", default=True, help="log instead of writing (currently the only mode)"
     )
     run.add_argument("--json", action="store_true", help="print the full gathered context as JSON")
+    run.add_argument("--no-triage", action="store_true", help="skip the CI triage agent (no LLM calls)")
     return parser
 
 
-def main(argv: list[str] | None = None, *, reader: GitHubReader | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, reader: GitHubReader | None = None, completion: Completion | None = None
+) -> int:
     args = build_parser().parse_args(argv)
     load_dotenv(".env", override=False)  # cwd only; never walk up into parent folders
     try:
@@ -100,7 +140,12 @@ def main(argv: list[str] | None = None, *, reader: GitHubReader | None = None) -
     setup_logging(settings.log_level)
     reader = reader or build_reader(settings)
     try:
-        result = cmd_run(args, settings, reader)
+        triage = None if args.no_triage else build_triage(reader, completion or litellm_completion)
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = cmd_run(args, settings, reader, triage)
     except (GitHubError, ValidationError, httpx.HTTPError) as exc:
         log.error("%s: %s", type(exc).__name__, exc)
         return 1

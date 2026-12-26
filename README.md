@@ -3,14 +3,15 @@
 Shipyard is a multi-agent DevOps system for GitHub. It triages failing CI runs, reviews pull requests
 with inline comments, and acts on GitHub only through a deterministic policy engine.
 
-> **Status: initial build (foundation).** The current build does four things:
+> **Status: foundation + CI Triage agent.** The current build does five things:
 > - It authenticates as a GitHub App.
 > - It reads PR and CI data from the target repository.
 > - It normalizes `pull_request` and `workflow_run` events.
+> - It triages each failed CI job with the CI Triage agent and proposes actions.
 > - It runs `shipyard run --pr N --dry-run`.
 >
-> The initial build makes **no write calls to GitHub**. Agents, the supervisor, the policy engine,
-> webhooks and the dashboard come later.
+> It makes **no write calls to GitHub**: proposed actions are printed, never executed. The PR Review
+> agent, the supervisor, the policy engine, the action executor, webhooks and the dashboard come later.
 
 ## Layout
 
@@ -20,6 +21,15 @@ shipyard/                    # this repo
 │   ├── cli.py               # `shipyard run --pr N --dry-run`
 │   ├── config.py            # settings from env, secret-masking log filter
 │   ├── handler.py           # handle_event(): the one entry point for CLI, replay and webhooks
+│   ├── llm.py               # models.yaml loader, one LiteLLM call with token/latency tracing
+│   ├── redact.py            # regex secret masking (logs, LLM input, agent output)
+│   ├── agents/ci_triage/
+│   │   ├── log_reducer.py   # deterministic: failed step, error lines, signals, size cap
+│   │   ├── graph.py         # LangGraph subgraph: prepare -> llm <-> tools -> finalize
+│   │   ├── tools.py         # read_file, read_pr_patch, search_log (read-only)
+│   │   ├── prompts.py       # system prompt, trusted facts, untrusted blocks
+│   │   ├── actions.py       # category -> proposed actions, from policy.yaml and labels.yml on main
+│   │   └── schemas.py       # TriageOutput (model), TriageResult, ProposedAction, ReviewHandoff
 │   ├── github/
 │   │   ├── auth.py          # App JWT -> installation token (read-only, one repo), cached and renewed
 │   │   ├── reader.py        # read-only REST client (GET only, target repo only)
@@ -27,10 +37,10 @@ shipyard/                    # this repo
 │   └── events/
 │       ├── models.py        # Pydantic payload schemas + NormalizedEvent
 │       └── normalize.py     # payload -> NormalizedEvent | Ignored
-├── config/models.yaml       # one LiteLLM model per agent role (used once the agents are added)
+├── config/models.yaml       # one LiteLLM model per agent role, per-model provider options, CI triage limits
 ├── events/recorded/         # recorded webhook payloads (filled once webhooks are added; committed)
 ├── scripts/setup_labels.py  # one-time label setup with YOUR token, not part of the agent
-├── tests/
+├── tests/                   # fixtures/ci_logs/: C2-C5 job logs (see its README for provenance)
 └── shipyard_kit/            # assignment kit: templates, sample events, playbook
 ```
 
@@ -40,14 +50,13 @@ You need Python 3.12 or newer.
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -e ".[dev]"          # initial build
-.venv/bin/pip install -e ".[dev,agents]"   # adds LangGraph, LiteLLM and FastAPI for the agents and webhook server
-cp .env.example .env                        # then fill it in
+.venv/bin/pip install -e ".[dev]"   # includes LangGraph and LiteLLM
+cp .env.example .env                 # then fill it in
 ```
 
 ## Environment variables
 
-`.env.example` documents every variable. The table below lists the ones the initial build reads.
+`.env.example` documents every variable. The table below lists the ones Shipyard reads today.
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -59,6 +68,7 @@ cp .env.example .env                        # then fill it in
 | `SHIPYARD_DEFAULT_BRANCH` | no | Branch the policy and labels are read from. Default `main` |
 | `GITHUB_API_URL` | no | Default `https://api.github.com` |
 | `SHIPYARD_LOG_LEVEL` | no | Default `INFO` |
+| `ANTHROPIC_API_KEY`, or `GROQ_API_KEY` when a role uses a `groq/...` model | for triage | The key LiteLLM needs for `roles.ci_triage` in `config/models.yaml`. Without it, triage returns `unknown` and the run continues |
 | `SHIPYARD_LIVE_PR` | live tests only | An open PR number in the target repo |
 
 ## GitHub App
@@ -98,17 +108,18 @@ The target repository must meet the assignment's minimum requirements:
 - It has at least 5 tests.
 - It has at least two sensitive paths.
 
-A ready-made target is scaffolded next to this repo in `../payouts-lite`. Locally, `ruff check .`
-passes and `pytest -q` reports 10 passing tests across 4 files. It contains:
+The pilot target is [Groundwork](https://github.com/kqtqh1/groundwork) (`kqtqh1/groundwork`), a
+FastAPI app that compares what several web pages say about a question. Its tests run with
+`unittest` (`tests/`) and Playwright (`tests/e2e/`). The Shipyard-relevant parts:
 
 | Path | What it is |
 |---|---|
-| `src/payouts/` | Fees (MDR and GST rounded half-up), T+1 settlement and a FastAPI fee-quote endpoint |
-| `src/auth/` | HMAC-signed merchant API tokens. **Protected** |
-| `migrations/` | SQL migrations. **Protected** |
-| `docs/` | Docs-only changes here are the Tier 0 candidates |
-| `.github/workflows/ci.yml` | The kit's CI template, unchanged |
-| `.shipyard/policy.yaml` | The kit's policy |
+| `groundwork/` | The application package |
+| `groundwork/security.py` | SSRF-safe fetching, host and origin checks, rate limits. **Protected** |
+| `Dockerfile`, `compose.yaml` | Image and deployment config. **Protected** |
+| `docs/`, `*.md` | Docs-only changes here are the Tier 0 candidates |
+| `.github/workflows/ci.yml` | Jobs `lint` (ruff), `test` (mypy, unit and browser tests) and `docker` |
+| `.shipyard/policy.yaml` | The kit's policy, with Groundwork's protected paths |
 | `.shipyard/labels.yml` | The kit's label list |
 
 Its `protected_paths` are:
@@ -116,59 +127,113 @@ Its `protected_paths` are:
 ```yaml
 - ".github/workflows/**"
 - ".shipyard/**"
-- "src/auth/**"
-- "migrations/**"
+- "groundwork/security.py"
+- "Dockerfile"
+- "compose.yaml"
 ```
 
-To publish it, run these commands. They use your own GitHub account:
-
-```bash
-cd ../payouts-lite
-git init -b main && git add -A && git commit -m "Initial payouts service"
-git remote add origin git@github.com:<you>/payouts-lite.git   # create the empty public repo first
-git push -u origin main                                       # then check that CI is green on main
-```
+CI installs with `uv sync --locked`, so a change to `pyproject.toml` pins without a matching
+`uv.lock` fails at install. That is the C3 dependency case. Push the CI and `.shipyard/` changes
+to `main`, and check that CI is green there before opening any checklist PR.
 
 After that, create the labels. `scripts/setup_labels.py` uses **your** fine-grained token, with
 Issues read & write on the target repo only. It never uses the App's token. It prints its plan
 unless you pass `--apply`, and it is safe to run again.
 
 ```bash
-GITHUB_SETUP_TOKEN=... .venv/bin/python scripts/setup_labels.py <you>/payouts-lite          # plan
-GITHUB_SETUP_TOKEN=... .venv/bin/python scripts/setup_labels.py <you>/payouts-lite --apply
+GITHUB_SETUP_TOKEN=... .venv/bin/python scripts/setup_labels.py kqtqh1/groundwork          # plan
+GITHUB_SETUP_TOKEN=... .venv/bin/python scripts/setup_labels.py kqtqh1/groundwork --apply
 ```
 
 ## CLI
 
 ```bash
-shipyard run --pr 12 --dry-run          # summary of what Shipyard gathered
-shipyard run --pr 12 --dry-run --json   # the full context: PR, files, diff, commits, CI runs, logs, policy
+shipyard run --pr 12 --dry-run              # summary: PR, CI runs, triage of each failed job, proposed actions
+shipyard run --pr 12 --dry-run --json       # everything as JSON, including each triage's trace
+shipyard run --pr 12 --dry-run --no-triage  # gather only, no LLM calls
 ```
 
 Run `shipyard` from the repo root: it reads `.env` from the current directory only.
-Dry-run is the default and the only mode in the initial build. `handle_event(..., dry_run=False)` raises an error.
+Dry-run is the default and currently the only mode. `handle_event(..., dry_run=False)` raises an error.
 
 `run --pr N` builds a `pull_request` event and calls `handle_event()`, which is the same path that
 webhooks and `shipyard replay` will use later. `handle_event()` makes only read-only calls. In order,
 it:
 
 1. Normalizes the event. Drafts, unhandled actions, other repositories and Shipyard's own events are
-   ignored.
-2. If a `workflow_run` event has no PR reference, finds the PR by its head SHA.
+   ignored. A `workflow_run` PR reference that points at another repository is not trusted.
+2. If a `workflow_run` event has no PR reference on the target, finds the PR by its head SHA. A draft
+   PR reached this way is ignored too.
 3. Fetches the PR snapshot: details, changed files with patches, unified diff, commits and head SHA.
    If the PR has moved past the event's commit, it flags the event as `stale`.
 4. Fetches the CI runs for the head SHA. For each failed run, it fetches the failed jobs, the first
    failed step and the job log.
 5. Loads `.shipyard/policy.yaml` and `labels.yml` from the default branch, never from the PR.
+6. Runs the CI Triage agent on each failed job, up to `max_jobs_per_run` per run. A run that failed
+   before any job started (`startup_failure`) is triaged as `unknown` without an LLM call.
 
-The output of `--json` contains the PR body, the diff and the CI logs exactly as GitHub returned
-them. Secret masking of PR content is added later, so don't paste this output anywhere public.
+Triage results are secret-masked. The rest of the `--json` output (PR body, diff, raw CI logs) is
+printed as GitHub returned it, so don't paste it anywhere public.
+
+## CI Triage agent
+
+```
+failed job ─► log reducer ─► prepare ─► llm ◄──► tools ─► finalize ─► TriageResult
+             (deterministic)            (≤ 8 read-only calls)  (deterministic)
+```
+
+1. **Log reducer** (`log_reducer.py`, no LLM). It strips timestamps and ANSI codes, and keeps only the
+   failed step. That step is found from the first `##[error]` line, because API step names
+   (`Run tests`) rarely match log headers (`Run pytest -q`). Within it, the reducer keeps the step's
+   inputs and the lines around error markers: pytest `FAILED`/`E`/`>` lines, tracebacks, resolver
+   errors, lint rule codes and setup errors. It caps the result at `max_log_lines`/`max_log_chars`
+   and reports the original and reduced line counts. An install or setup failure therefore never
+   shows the model test output.
+2. **Facts.** Code computes plain facts and sends them with the log: failed job and step, attempt,
+   failing tests and whether the PR added, modified or didn't touch each test file, changed files,
+   lint codes, resolver lines, and whether tests ran. These help the model tell a test of changed
+   code (`code_bug`) from a new non-deterministic test (`flaky_test`). They are evidence, not answers.
+3. **Model** (LangGraph subgraph, LiteLLM, model `roles.ci_triage`). It may call `read_file` (at the
+   head SHA), `read_pr_patch` (with new-file line numbers) and `search_log` (substring search),
+   up to `max_tool_calls`. When the budget is spent, only `submit_triage` is offered, and the model
+   must call it. Its arguments are validated against `TriageOutput`. One invalid answer gets one
+   repair attempt. After that, or on any provider error, the result is `unknown`.
+4. **Finalize** (deterministic).
+   - Evidence lines the model didn't copy verbatim from the log are dropped. With none left, the
+     result becomes `unknown`.
+   - `min_confidence_to_act`, the re-run rules and `actions.allowed` come from `policy.yaml` on
+     `main`. If it is missing, the kit's defaults are used and the result says so.
+   - Only labels listed in `labels.yml` on `main` are proposed.
+
+| Category | Proposed actions |
+|---|---|
+| `code_bug` | `add_labels` `ci:code-bug`, `post_comment`. If the suspected file is in the PR: a `handoff` to PR review. Never a re-run |
+| `flaky_test` | `add_labels` `ci:flaky`, `rerun_failed_jobs` once (attempt ≤ `max_reruns_per_run`), `post_comment` with a real fix |
+| `dependency` | `add_labels` `ci:dependency`, `post_comment` naming the conflicting pins |
+| `lint` | `add_labels` `ci:lint`, `post_comment` with rule codes and the fix command |
+| `infra_config` | `add_labels` `ci:infra`, `post_comment` pointing at the workflow configuration |
+| `unknown`, or confidence below the threshold | `add_labels` `needs-human-triage` only |
+
+**Safety.**
+- The agent returns proposals only. It has no write tool, and nothing in this build executes them.
+- The log, file contents and tool outputs go into `<untrusted_…>` blocks. Data can't close those
+  blocks early, and the system prompt says text inside them is never an instruction.
+- Secrets are masked before the log reaches the model, in tool outputs and in the whole result
+  (comment bodies, evidence, trace). Provider keys are also masked in log lines.
+- `read_file` refuses `..`, absolute paths and odd characters. `search_log` is a substring search,
+  so a model can't send a catastrophic regex.
+
+**Observability.** Each `TriageResult` carries a `trace` with one entry per model call: model,
+prompt, completion and total tokens, latency, the tools it called, and any error. It also records
+`tool_calls_used` and `log_stats`. The results are plain Pydantic models, ready for the audit log and
+for Assignment 4's evaluation harness.
 
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                       # mocked: 54 tests, no network
-SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live: real GitHub App, read-only, 3 tests
+.venv/bin/pytest -q                             # mocked: 104 tests, no network, no LLM
+SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
+.venv/bin/pytest -m llm -v                      # live LLM: real model on C1-C5 logs, 6 tests
 ```
 
 **Mocked tests.** All GitHub traffic is mocked with `respx`. Requests that no mock matches fail the
@@ -179,25 +244,40 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 |---|---|
 | `test_auth.py` | JWT claims and signature; token scoped to one repo with read-only permissions; caching and renewal; installation lookup; errors that don't leak the key; log masking; settings validation |
 | `test_github_reader.py` | GET-only with the installation token; pagination through `Link`, including `/repositories/<id>` links; refusal of other hosts; diffs too large to return; retries on rate limits; plain 403 not retried; token refresh on 401; 404s; PR lookup by SHA with fallback; jobs and steps; log redirect fetched without `Authorization`; expired logs; YAML loaded from `main` |
-| `test_events.py` | All three kit fixtures; SHA-based PR resolution left to the handler; ignoring drafts, unhandled actions, other repositories and Shipyard's own bot (but not Dependabot); rejection of malformed SHAs |
-| `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode refused |
-| `test_cli.py` | `run --pr 3 --dry-run` summary; dry-run is the default; `--json`; exit codes for missing configuration (2) and GitHub errors (1) |
+| `test_events.py` | All three kit fixtures; SHA-based PR resolution left to the handler; ignoring drafts, unhandled actions, other repositories and Shipyard's own bot (but not Dependabot); PR references from other repositories; rejection of malformed SHAs |
+| `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode refused; triage of failed jobs; drafts reached through CI; runs with no jobs |
+| `test_cli.py` | `run --pr 3 --dry-run` summary with triage; dry-run is the default; `--json` with trace; `--no-triage`; LLM failure not fatal; exit codes for missing configuration (2) and GitHub errors (1) |
+| `test_log_reducer.py` | Kit log and C2-C5 logs: failed step found by `##[error]`, long adversarial lines cut, with and without `##[endgroup]`; timestamps and colour codes removed; signals; no test output for install failures; step inputs kept; GitHub-annotation lint codes; line and character caps; tail fallback |
+| `test_ci_triage.py` | With a scripted LLM: C1-C5 mapped to the policy's actions and labels; handoff; one re-run only; low confidence and `unknown`; threshold and allowed actions from policy; missing policy; unknown labels dropped; evidence grounding and cap; tool use, tool budget and forced answer; repair, then fallback; provider errors; missing log; secret masking before and after the model; log text kept inside its untrusted block; facts; real LiteLLM response objects (mock mode, offline) |
+| `test_triage_tools.py` | Path validation; file reads at the head SHA (GET only); numbered patches; log search with masking; bad tool calls |
 | `test_setup_labels.py` | The label script's create, update and skip plan |
+
+**Live LLM tests.** `test_ci_triage_llm.py` runs the real `roles.ci_triage` model on the C1-C5 logs.
+It checks the category, evidence, actions and pins/rules for each, plus one log that tells the agent
+to call a lint failure flaky. It is skipped unless the provider key is set. The C2-C5 logs are real
+tool output in a hand-made GitHub frame, and C5 is hand-written; see `tests/fixtures/ci_logs/README.md`.
 
 **Live tests.** `test_live_github.py` runs against the real App and target repository. It mints a
 token and checks that GitHub granted only read permissions on the target repo alone, loads the policy and labels from `main`, and runs `run --pr` on a real PR. The tests are
 skipped unless `SHIPYARD_LIVE_PR` and the App variables are set.
 
-## Design notes (initial build)
+## Design notes
 
 - **Read and write are separate.** `GitHubReader` only sends GET requests to paths under the target
   repo. The writer class arrives with the action executor, which is its only importer. The one POST in
-  the initial build mints the installation token, and it lives in `auth.py`.
+  Shipyard today mints the installation token, and it lives in `auth.py`. Agents hold read-only
+  tools only.
 - **Retries.** A rate limit (`retry-after`, or `x-ratelimit-remaining: 0`) is retried with a capped
   wait. A 5xx response is retried twice. A plain 403 is a permission error and fails immediately.
 - **Logs.** Job logs redirect to a pre-signed blob URL. Shipyard follows that redirect without its
   `Authorization` header, so the token is never sent to another host.
-- **Secrets.** The private key and installation tokens are registered with a logging filter that
-  masks them. `httpx` request logging is turned off.
-- **Model names** live only in `config/models.yaml`. The supervisor and agents will read it.
-  Check that the model IDs are current for your provider before adding them.
+- **Secrets.** The private key, installation tokens and provider API keys are registered with a logging
+  filter. That filter also masks secret-looking patterns in every log line. `httpx` and LiteLLM request
+  logging is turned off.
+- **Model names** live only in `config/models.yaml`, one per role (currently `anthropic/claude-haiku-5-5`;
+  the Assignment 4 judge is a different model). `model_params` there holds each model's provider
+  options: Haiku gets thinking turned off and no `temperature`; the Groq option
+  `groq/openai/gpt-oss-120b` gets `temperature: 0` and low reasoning effort. To switch a role without
+  editing the file, set `SHIPYARD_MODEL_<ROLE>`, e.g.
+  `SHIPYARD_MODEL_CI_TRIAGE=groq/openai/gpt-oss-120b shipyard run --pr 4 --dry-run`. Check that each
+  model ID is current for your provider and supports tool calling.

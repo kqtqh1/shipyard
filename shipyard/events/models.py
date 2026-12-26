@@ -64,10 +64,28 @@ class PullRequestEvent(_Lenient):
     sender: Account
 
 
+class RunRepo(_Lenient):
+    """workflow_run.pull_requests[].base.repo carries only id, url and name (no full_name)."""
+
+    url: str | None = None
+    name: str | None = None
+
+
+class RunRef(_Lenient):
+    ref: str | None = None
+    sha: str | None = Field(default=None, pattern=SHA_PATTERN)
+    repo: RunRepo | None = None
+
+
 class RunPullRequest(_Lenient):
     number: int
-    head: GitRef | None = None
-    base: GitRef | None = None
+    head: RunRef | None = None
+    base: RunRef | None = None
+
+    def targets(self, repo: str) -> bool:
+        """True unless the payload says this PR belongs to another repository (e.g. a fork's own PR)."""
+        url = self.base.repo.url if self.base and self.base.repo else None
+        return url is None or url.lower().rstrip("/").endswith(f"/repos/{repo.lower()}")
 
 
 class WorkflowRun(_Lenient):

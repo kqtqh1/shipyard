@@ -10,13 +10,13 @@ dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
+    "langgraph>=0.2",
+    "litellm>=1.50",
 ]
 
 [project.optional-dependencies]
-# For the supervisor, agents and webhook server. Not imported by the initial build.
-agents = [
-    "langgraph>=0.2",
-    "litellm>=1.50",
+# For the webhook server and dashboard API. Not imported yet.
+server = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
 ]
@@ -40,8 +40,9 @@ include = ["shipyard*"]
 testpaths = ["tests"]
 markers = [
     "live: calls the real GitHub API; needs a configured GitHub App (run with -m live)",
+    "llm: calls a real LLM provider; needs the API key for the ci_triage model (run with -m llm)",
 ]
-addopts = "-m 'not live'"
+addopts = "-m 'not live and not llm'"
 
 [tool.ruff]
 line-length = 110

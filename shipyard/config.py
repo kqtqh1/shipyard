@@ -14,6 +14,8 @@ from typing import Mapping
 
 from pydantic import BaseModel, SecretStr, field_validator
 
+from shipyard.redact import mask_secrets
+
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -71,11 +73,15 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     except ValueError as exc:  # pydantic ValidationError and int() both subclass ValueError
         raise ConfigError(str(exc)) from None
     SecretMaskingFilter.register(settings.private_key.get_secret_value())
+    # LLM provider keys (read by LiteLLM from the environment) must never reach a log line either.
+    for name, value in env.items():
+        if name.endswith(("_API_KEY", "_TOKEN")):
+            SecretMaskingFilter.register(value)
     return settings
 
 
 class SecretMaskingFilter(logging.Filter):
-    """Replaces registered secret values (tokens, keys) in every log record with a masked form."""
+    """Masks registered secret values (tokens, keys) and secret-looking patterns in every log record."""
 
     _secrets: set[str] = set()
 
@@ -84,16 +90,12 @@ class SecretMaskingFilter(logging.Filter):
         if secret and len(secret) >= 8:
             cls._secrets.add(secret)
 
-    @staticmethod
-    def mask(secret: str) -> str:
-        return f"{secret[:4]}…{secret[-2:]}" if len(secret) > 12 else "***"
+    @classmethod
+    def known(cls) -> frozenset[str]:
+        return frozenset(cls._secrets)
 
     def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        for secret in self._secrets:
-            if secret in message:
-                message = message.replace(secret, self.mask(secret))
-        record.msg, record.args = message, None
+        record.msg, record.args = mask_secrets(record.getMessage(), self._secrets), None
         return True
 
 
@@ -105,5 +107,5 @@ def setup_logging(level: str = "INFO") -> None:
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
     # httpx logs full request lines at INFO; keep transport libraries quiet.
-    for noisy in ("httpx", "httpcore"):
+    for noisy in ("httpx", "httpcore", "LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

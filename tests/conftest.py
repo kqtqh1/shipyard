@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import os
+
+# LiteLLM may download its model price map at import; tests must stay offline.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 import json
 from pathlib import Path
 

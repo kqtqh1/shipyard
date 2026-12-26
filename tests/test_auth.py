@@ -90,7 +90,7 @@ def test_secret_masking_filter_masks_registered_token(caplog):
     with caplog.at_level(logging.INFO):
         logger.info("token is %s", TOKEN)
     assert TOKEN not in caplog.text
-    assert "ghs_…00" in caplog.text
+    assert "ghs_te…00" in caplog.text
 
 
 def test_load_settings_requires_variables_and_validates_repo(tmp_path, private_pem):
