@@ -115,9 +115,48 @@ def test_threshold_and_rerun_rules_come_from_policy_on_main():
     assert any("not in actions.allowed" in n for n in result.notes)
 
 
-def test_missing_policy_uses_kit_defaults_and_says_so():
-    result = triage("C4", ScriptedLLM(submit(**ANSWERS["C4"])), policy=None)
-    assert result.acted and any("policy.yaml missing" in n for n in result.notes)
+def test_missing_policy_fails_closed():
+    result = triage("C2", ScriptedLLM(submit(**ANSWERS["C2"])), policy=None)
+    assert not result.acted and result.category == "flaky_test"
+    assert [(a.action, a.labels) for a in result.proposed_actions] == [("add_labels", ["needs-human-triage"])]
+    assert any("policy.yaml missing on main" in n for n in result.notes)
+
+
+@pytest.mark.parametrize("change", [
+    {"min_confidence_to_act": 7},
+    {"min_confidence_to_act": "high"},
+    {"rerun": {"allowed_categories": ["flaky_test"], "max_reruns_per_run": -1}},
+    {"rerun": {"allowed_categories": ["sometimes"], "max_reruns_per_run": 1}},
+    {"categories": []},
+])
+def test_invalid_policy_fails_closed_and_names_the_problem(change):
+    bad = POLICY | {"ci_triage": POLICY["ci_triage"] | change}
+    result = triage("C2", ScriptedLLM(submit(**ANSWERS["C2"])), policy=bad)
+    assert not result.acted
+    assert [a.action for a in result.proposed_actions] == ["add_labels"]
+    assert any("policy.yaml on main is invalid (ci_triage." in n for n in result.notes)
+
+
+def test_policy_without_actions_section_fails_closed():
+    bad = {k: v for k, v in POLICY.items() if k != "actions"}
+    result = triage("C4", ScriptedLLM(submit(**ANSWERS["C4"])), policy=bad)
+    assert not result.acted and any("actions" in n for n in result.notes)
+
+
+def test_category_missing_from_policy_categories_is_not_acted_on():
+    narrow = POLICY | {"ci_triage": POLICY["ci_triage"] | {"categories": ["code_bug", "unknown"]}}
+    result = triage("C4", ScriptedLLM(submit(**ANSWERS["C4"])), policy=narrow)
+    assert not result.acted
+    assert "not in the policy's ci_triage.categories" in result.proposed_actions[0].reason
+
+
+def test_kit_policy_values_are_what_the_agent_uses():
+    from shipyard.agents.ci_triage.actions import load_triage_policy
+
+    rules, problem = load_triage_policy(POLICY)
+    assert problem is None
+    assert rules.ci_triage.min_confidence_to_act == 0.6
+    assert (rules.ci_triage.rerun.allowed_categories, rules.ci_triage.rerun.max_reruns_per_run) == (["flaky_test"], 1)
 
 
 def test_labels_not_in_labels_yml_are_not_proposed():

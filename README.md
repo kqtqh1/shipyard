@@ -201,8 +201,10 @@ failed job ─► log reducer ─► prepare ─► llm ◄──► tools ─�
 4. **Finalize** (deterministic).
    - Evidence lines the model didn't copy verbatim from the log are dropped. With none left, the
      result becomes `unknown`.
-   - `min_confidence_to_act`, the re-run rules and `actions.allowed` come from `policy.yaml` on
-     `main`. If it is missing, the kit's defaults are used and the result says so.
+   - `ci_triage.categories`, `min_confidence_to_act`, the re-run rules and `actions.allowed` come
+     from `policy.yaml` on `main`, validated with Pydantic (threshold 0–1, known categories,
+     non-negative re-run count). There are no built-in fallback values: if the policy is missing or
+     invalid, nothing is acted on, only `needs-human-triage` is proposed, and the result names the problem.
    - Only labels listed in `labels.yml` on `main` are proposed.
 
 | Category | Proposed actions |

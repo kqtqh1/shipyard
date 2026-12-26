@@ -195,3 +195,49 @@ FAILED (failures=1)
     assert reduced.section == "Run python -m unittest discover -s tests"
     assert reduced.signals.failing_tests == ["tests.test_fees.TestFees.test_total"]
     assert reduced.signals.lint_codes == []
+
+
+# --- Real GitHub Actions logs from the pilot target repo (tests/fixtures/ci_logs/groundwork/) ----------
+
+REAL = LOGS / "groundwork"
+
+
+def real(name: str, step: str | None = None):
+    return reduce_log((REAL / f"{name}.txt").read_text(), step)
+
+
+def test_real_code_bug_log_finds_the_failing_unittest():
+    reduced = real("c1_code_bug", "Unit tests")
+    assert reduced.section.startswith("Run uv run python") and "unittest discover" in reduced.section
+    assert reduced.signals.tests_ran is True
+    assert reduced.signals.failing_tests == ["test_metrics.RetrievalMetricTests.test_perfect_and_miss"]
+    assert "AssertionError" in reduced.text and len(reduced.text.splitlines()) <= 200
+
+
+def test_real_flaky_log_keeps_the_timing_assertion():
+    reduced = real("c2_flaky_test", "Unit tests")
+    assert reduced.signals.failing_tests == ["test_metrics_speed.PercentileSpeedTests.test_percentile_is_fast"]
+    assert "assertLess" in reduced.text or "not less than" in reduced.text
+
+
+def test_real_dependency_log_has_no_test_output_and_names_the_pin():
+    reduced = real("c3_dependency", "Install Python dependencies")
+    assert reduced.section == "Run uv sync --locked"
+    assert reduced.signals.tests_ran is False and reduced.signals.failing_tests == []
+    assert any("pypdf==99.0.0" in line for line in reduced.signals.dependency_lines)
+
+
+def test_real_lint_log_in_ruff_full_format_yields_codes_and_locations():
+    reduced = real("c4_lint", "Lint")
+    assert reduced.signals.lint_codes == ["F401", "E711"]
+    assert [(v.path, v.line) for v in reduced.signals.lint_violations] == [
+        ("groundwork/metrics.py", 8), ("groundwork/metrics.py", 72)]
+    assert reduced.signals.tests_ran is False
+
+
+def test_real_setup_failure_is_an_infra_signal_with_the_step_inputs():
+    reduced = real("c5_infra_config", "Run astral-sh/setup-uv@v6")
+    assert reduced.section == "Run astral-sh/setup-uv@v6"
+    assert reduced.signals.error_annotations == ["No version found for 0.135"]
+    assert "infra" in reduced.signals.markers_found and reduced.signals.tests_ran is False
+    assert 'version: 0.135' in reduced.text  # the step's inputs are kept

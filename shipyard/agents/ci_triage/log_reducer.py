@@ -36,11 +36,14 @@ MARKERS: dict[str, re.Pattern[str]] = {
         r"requires .+ but .+ (is|was) installed|incompatible|"
         r"No solution found when resolving|we can conclude that|needs to be updated, but `--locked`"
     ),
-    "lint": re.compile(r"^\S+:\d+:\d+: [A-Z]{1,4}\d{2,4}\b|^\s*\|?\s*\^+ [A-Z]{1,4}\d{2,4}$|^Found \d+ errors?\b|would reformat"),
+    "lint": re.compile(
+        r"^\S+:\d+:\d+: [A-Z]{1,4}\d{2,4}\b|^\s*\|?\s*\^+ [A-Z]{1,4}\d{2,4}$|^Found \d+ errors?\b|would reformat|"
+        r"^[A-Z]{1,4}\d{3,4} (\[\*\] )?\S"  # ruff's default "full" format: code first, location on the next line
+    ),
     "infra": re.compile(
         r"(?i)was not found|unable to resolve action|invalid workflow file|no space left|"
         r"the operation was canceled|timed out|permission denied|unrecognized named-value|"
-        r"exit code \d+|command not found|no such file or directory"
+        r"exit code \d+|command not found|no such file or directory|no version found|unable to find .*version"
     ),
     "error_line": re.compile(r"(?i)^(error|fatal)\b|\berror:"),
 }
@@ -48,6 +51,9 @@ MARKERS: dict[str, re.Pattern[str]] = {
 FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+?\.py)::(\S+)")
 ERROR_LOCATION = re.compile(r"^(\S+\.py):(\d+): (\w+)")
 LINT_VIOLATION = re.compile(r"^(\S+):(\d+):(\d+): ([A-Z]{1,4}\d{2,4})\b")
+# ruff "full" format: "F401 [*] `os` imported but unused" then "  --> path/to/file.py:8:8"
+LINT_HEADER = re.compile(r"^([A-Z]{1,4}\d{3,4}) (?:\[\*\] )?\S")
+LINT_ARROW = re.compile(r"^-->\s*(\S+):(\d+):(\d+)")
 LINT_CODE_IN_ANNOTATION = re.compile(r"\b([A-Z]{1,4}\d{3,4})\b")
 # unittest: "FAIL: test_x (pkg.test_mod.TestCase.test_x)" on Python 3.11+, "(pkg.test_mod.TestCase)" before.
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\w+) \(([\w.]+)\)")
@@ -122,8 +128,15 @@ def failed_section(lines: list[str], step_name: str | None = None) -> tuple[int,
 
 def extract_signals(section: list[str], header: str | None) -> LogSignals:
     signals = LogSignals(step_header=header)
+    pending_code: str | None = None  # a ruff "full" header waiting for its "-->" location line
     for line in section:
         stripped = line.strip()
+        if pending_code and (m := LINT_ARROW.match(stripped)):
+            signals.lint_violations.append(LintViolation(path=m.group(1), line=int(m.group(2)), code=pending_code))
+            signals.lint_codes.append(pending_code)
+            pending_code = None
+        elif m := LINT_HEADER.match(line):
+            pending_code = m.group(1)
         if ERROR_ANNOTATION in line:
             signals.error_annotations.append(line.split(ERROR_ANNOTATION, 1)[1].strip())
             signals.lint_codes += LINT_CODE_IN_ANNOTATION.findall(line)
@@ -148,8 +161,11 @@ def extract_signals(section: list[str], header: str | None) -> LogSignals:
     return signals
 
 
-def _header_block_end(section: list[str], limit: int = 15) -> int:
-    """Lines of the step's header group: the command and its inputs (e.g. `python-version: 3.1`)."""
+def _header_block_end(section: list[str], limit: int = 40) -> int:
+    """Lines of the step's header group: the command and its inputs (e.g. `python-version: 3.1`).
+
+    Actions such as setup-uv list 20+ inputs, so the limit is generous; an unclosed group keeps 2 lines.
+    """
     end = next((i for i, line in enumerate(section[:limit]) if line.startswith("##[endgroup]")), None)
     return end + 1 if end is not None else min(2, len(section))
 

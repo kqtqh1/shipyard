@@ -13,5 +13,16 @@ These are **not** downloaded from GitHub Actions:
 | `c4_lint.txt` | Real `ruff check .` (0.8.4) output for an unused import and `== None` | GitHub log format added by hand |
 | `c5_infra_config.txt` | Hand-written `actions/setup-python` failure for an unquoted `3.10` read as `3.1` | Hand-written |
 
-Replace or extend them with logs from the target repository's real Actions runs once the checklist
-PRs exist (`shipyard run --pr N --dry-run --json` prints each failed job's log).
+## `groundwork/`: real GitHub Actions logs
+
+Unmodified job logs from the checklist PRs on the pilot target repo `kqtqh1/groundwork`, saved from
+`shipyard run --pr N --dry-run --no-triage --json` on 2026-12-26. Used by the "real" tests in
+`tests/test_log_reducer.py`. Tokens in them were already masked by GitHub (`***`).
+
+| File | PR | Failed job / step |
+|---|---|---|
+| `groundwork/c1_code_bug.txt` | #4 `c1-code-bug` | `test` / Unit tests (unittest) |
+| `groundwork/c2_flaky_test.txt` | #5 `c2-flaky-test` | `test` / Unit tests (unittest) |
+| `groundwork/c3_dependency.txt` | #2 `c3-dependency` | `test` / Install Python dependencies (`uv sync --locked`) |
+| `groundwork/c4_lint.txt` | #6 `c4-lint` | `lint` / Lint (ruff 0.17, "full" output format) |
+| `groundwork/c5_infra_config.txt` | #3 `c5-infra-config` | `lint` / Run astral-sh/setup-uv@v6 |

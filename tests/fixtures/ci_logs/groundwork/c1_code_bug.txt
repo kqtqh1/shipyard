@@ -1,0 +1,594 @@
+﻿2026-12-26T03:37:13.3794685Z Current runner version: '2.338.2'
+2026-12-26T03:37:13.3819046Z ##[group]Runner Image Provisioner
+2026-12-26T03:37:13.3820466Z Hosted Compute Agent
+2026-12-26T03:37:13.3821029Z Version: 20261207.648
+2026-12-26T03:37:13.3821608Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-26T03:37:13.3822251Z Build Date: 2026-12-07T12:11:09Z
+2026-12-26T03:37:13.3822864Z Worker ID: {e6258535-f977-48c6-a76f-a9ed99390bd9}
+2026-12-26T03:37:13.3823521Z Region: westus3
+2026-12-26T03:37:13.3824000Z Cloud: Azure
+2026-12-26T03:37:13.3824470Z ##[endgroup]
+2026-12-26T03:37:13.3825747Z ##[group]Operating System
+2026-12-26T03:37:13.3826308Z Ubuntu
+2026-12-26T03:37:13.3826800Z 26.04.1
+2026-12-26T03:37:13.3827339Z LTS
+2026-12-26T03:37:13.3827829Z ##[endgroup]
+2026-12-26T03:37:13.3828325Z ##[group]Runner Image
+2026-12-26T03:37:13.3828923Z Image: ubuntu-26.04
+2026-12-26T03:37:13.3829790Z Version: 20261214.36.1
+2026-12-26T03:37:13.3830936Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-26T03:37:13.3832240Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+2026-12-26T03:37:13.3833205Z ##[endgroup]
+2026-12-26T03:37:13.3834369Z ##[group]GITHUB_TOKEN Permissions
+2026-12-26T03:37:13.3836524Z Contents: read
+2026-12-26T03:37:13.3837060Z Metadata: read
+2026-12-26T03:37:13.3837607Z ##[endgroup]
+2026-12-26T03:37:13.3839847Z Secret source: Actions
+2026-12-26T03:37:13.3840805Z Cache mode: write
+2026-12-26T03:37:13.3841483Z Prepare workflow directory
+2026-12-26T03:37:13.4228916Z Prepare all required actions
+2026-12-26T03:37:13.4293111Z Getting action download info
+2026-12-26T03:37:13.8378970Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-26T03:37:13.9397659Z Download action repository 'astral-sh/setup-uv@v6' (SHA:d0cc045d04ccac9d8b7881df0226f9e82c39688e)
+2026-12-26T03:37:14.7172240Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-12-26T03:37:14.8451828Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-26T03:37:15.2554268Z Complete job name: test
+2026-12-26T03:37:15.3546035Z ##[group]Run actions/checkout@v4
+2026-12-26T03:37:15.3547397Z with:
+2026-12-26T03:37:15.3548409Z   repository: kqtqh1/groundwork
+2026-12-26T03:37:15.3558263Z   token: ***
+2026-12-26T03:37:15.3559903Z   ssh-strict: true
+2026-12-26T03:37:15.3561033Z   ssh-user: git
+2026-12-26T03:37:15.3562064Z   persist-credentials: true
+2026-12-26T03:37:15.3563282Z   clean: true
+2026-12-26T03:37:15.3564635Z   sparse-checkout-cone-mode: true
+2026-12-26T03:37:15.3565773Z   fetch-depth: 1
+2026-12-26T03:37:15.3566789Z   fetch-tags: false
+2026-12-26T03:37:15.3567795Z   show-progress: true
+2026-12-26T03:37:15.3568756Z   lfs: false
+2026-12-26T03:37:15.3570026Z   submodules: false
+2026-12-26T03:37:15.3571014Z   set-safe-directory: true
+2026-12-26T03:37:15.3572080Z   allow-unsafe-pr-checkout: false
+2026-12-26T03:37:15.3573699Z env:
+2026-12-26T03:37:15.3574594Z   HF_HUB_OFFLINE: 1
+2026-12-26T03:37:15.3575556Z   TRANSFORMERS_OFFLINE: 1
+2026-12-26T03:37:15.3576594Z   GROUNDWORK_DB: /tmp/groundwork-ci.sqlite3
+2026-12-26T03:37:15.3577866Z   GROUNDWORK_LOG_LEVEL: WARNING
+2026-12-26T03:37:15.3578827Z   DO_NOT_TRACK: 1
+2026-12-26T03:37:15.3579924Z   GROUNDWORK_RATE_LIMIT: 0
+2026-12-26T03:37:15.3581020Z ##[endgroup]
+2026-12-26T03:37:15.4644375Z Syncing repository: kqtqh1/groundwork
+2026-12-26T03:37:15.4648204Z ##[group]Getting Git version info
+2026-12-26T03:37:15.4650548Z Working directory is '/home/runner/work/groundwork/groundwork'
+2026-12-26T03:37:15.4653664Z [command]/usr/bin/git version
+2026-12-26T03:37:15.4704756Z git version 2.56.1
+2026-12-26T03:37:15.4723145Z ##[endgroup]
+2026-12-26T03:37:15.4754806Z Temporarily overriding HOME='/home/runner/work/_temp/ce293d0d-4791-4225-886f-13a681bb87be' before making global git config changes
+2026-12-26T03:37:15.4758491Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-26T03:37:15.4775478Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:15.4851328Z Deleting the contents of '/home/runner/work/groundwork/groundwork'
+2026-12-26T03:37:15.4854145Z ##[group]Initializing the repository
+2026-12-26T03:37:15.4856072Z [command]/usr/bin/git init /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:15.4969949Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-26T03:37:15.4972783Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-26T03:37:15.4975949Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-26T03:37:15.4978029Z hint: call:
+2026-12-26T03:37:15.4979638Z hint:
+2026-12-26T03:37:15.4981328Z hint: 	git config --global init.defaultBranch <name>
+2026-12-26T03:37:15.4983054Z hint:
+2026-12-26T03:37:15.4984793Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-26T03:37:15.4987432Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-26T03:37:15.4989613Z hint:
+2026-12-26T03:37:15.4991342Z hint: 	git branch -m <name>
+2026-12-26T03:37:15.4992729Z hint:
+2026-12-26T03:37:15.4994138Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-26T03:37:15.4996289Z Initialized empty Git repository in /home/runner/work/groundwork/groundwork/.git/
+2026-12-26T03:37:15.5001068Z [command]/usr/bin/git remote add origin https://github.com/kqtqh1/groundwork
+2026-12-26T03:37:15.5039982Z ##[endgroup]
+2026-12-26T03:37:15.5041491Z ##[group]Disabling automatic garbage collection
+2026-12-26T03:37:15.5043552Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-26T03:37:15.5084934Z ##[endgroup]
+2026-12-26T03:37:15.5086888Z ##[group]Setting up auth
+2026-12-26T03:37:15.5088647Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-26T03:37:15.5122134Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-26T03:37:15.5497027Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-26T03:37:15.5526823Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-26T03:37:15.5751798Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-26T03:37:15.5780556Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-26T03:37:15.5990548Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-26T03:37:15.6026906Z ##[endgroup]
+2026-12-26T03:37:15.6029543Z ##[group]Fetching the repository
+2026-12-26T03:37:15.6038038Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +e62dc6e733992dcbf85e41ebffd22687ff716726:refs/remotes/pull/4/merge
+2026-12-26T03:37:16.3622042Z From https://github.com/kqtqh1/groundwork
+2026-12-26T03:37:16.3624660Z  * [new ref]         e62dc6e733992dcbf85e41ebffd22687ff716726 -> pull/4/merge
+2026-12-26T03:37:16.3631375Z ##[endgroup]
+2026-12-26T03:37:16.3632929Z ##[group]Determining the checkout info
+2026-12-26T03:37:16.3634529Z ##[endgroup]
+2026-12-26T03:37:16.3638064Z [command]/usr/bin/git sparse-checkout disable
+2026-12-26T03:37:16.3697338Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-26T03:37:16.3725307Z ##[group]Checking out the ref
+2026-12-26T03:37:16.3728139Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/4/merge
+2026-12-26T03:37:16.3982875Z Note: switching to 'refs/remotes/pull/4/merge'.
+2026-12-26T03:37:16.3984232Z 
+2026-12-26T03:37:16.3985742Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-26T03:37:16.3987880Z changes and commit them, and you can discard any commits you make in this
+2026-12-26T03:37:16.3990129Z state without impacting any branches by switching back to a branch.
+2026-12-26T03:37:16.3991177Z 
+2026-12-26T03:37:16.3991911Z If you want to create a new branch to retain commits you create, you may
+2026-12-26T03:37:16.3993686Z do so (now or later) by using -c with the switch command. Example:
+2026-12-26T03:37:16.3994665Z 
+2026-12-26T03:37:16.3995148Z   git switch -c <new-branch-name>
+2026-12-26T03:37:16.3995829Z 
+2026-12-26T03:37:16.3996245Z Or undo this operation with:
+2026-12-26T03:37:16.3996823Z 
+2026-12-26T03:37:16.3997183Z   git switch -
+2026-12-26T03:37:16.3997684Z 
+2026-12-26T03:37:16.3998485Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-26T03:37:16.4000194Z 
+2026-12-26T03:37:16.4001433Z HEAD is now at e62dc6e Merge 61dc473bf23738f14c1763b03d1c8ede87ebb972 into ba12a18217600621f9b1ed51294a626c8707ae1a
+2026-12-26T03:37:16.4005086Z ##[endgroup]
+2026-12-26T03:37:16.4031051Z [command]/usr/bin/git log -1 --format=%H
+2026-12-26T03:37:16.4052646Z e62dc6e733992dcbf85e41ebffd22687ff716726
+2026-12-26T03:37:16.4408165Z ##[group]Run astral-sh/setup-uv@v6
+2026-12-26T03:37:16.4409170Z with:
+2026-12-26T03:37:16.4410028Z   version: 0.13.5
+2026-12-26T03:37:16.4410855Z   enable-cache: true
+2026-12-26T03:37:16.4411770Z   activate-environment: false
+2026-12-26T03:37:16.4412960Z   working-directory: /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:16.4414255Z   server-url: https://github.com
+2026-12-26T03:37:16.4423414Z   github-token: ***
+2026-12-26T03:37:16.4425373Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-26T03:37:16.4427482Z   restore-cache: true
+2026-12-26T03:37:16.4428291Z   save-cache: true
+2026-12-26T03:37:16.4429120Z   prune-cache: true
+2026-12-26T03:37:16.4430180Z   ignore-nothing-to-cache: false
+2026-12-26T03:37:16.4431170Z   ignore-empty-workdir: false
+2026-12-26T03:37:16.4432115Z   add-problem-matchers: true
+2026-12-26T03:37:16.4433006Z env:
+2026-12-26T03:37:16.4433753Z   HF_HUB_OFFLINE: 1
+2026-12-26T03:37:16.4434521Z   TRANSFORMERS_OFFLINE: 1
+2026-12-26T03:37:16.4435410Z   GROUNDWORK_DB: /tmp/groundwork-ci.sqlite3
+2026-12-26T03:37:16.4436418Z   GROUNDWORK_LOG_LEVEL: WARNING
+2026-12-26T03:37:16.4437285Z   DO_NOT_TRACK: 1
+2026-12-26T03:37:16.4438038Z   GROUNDWORK_RATE_LIMIT: 0
+2026-12-26T03:37:16.4438883Z ##[endgroup]
+2026-12-26T03:37:16.6246154Z (node:2111) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-26T03:37:16.6247291Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-26T03:37:16.6388018Z manifest-file not provided, reading from local file.
+2026-12-26T03:37:16.6425554Z manifest-file does not contain version 0.13.5, arch x86_64, platform unknown-linux-gnu. Falling back to GitHub releases.
+2026-12-26T03:37:16.6427742Z Downloading uv from "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz" ...
+2026-12-26T03:37:17.0578755Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/06540b43-2cea-4551-9831-75c73dd76743 -f /home/runner/work/_temp/5592542c-32f6-4103-a246-f2af7c299897
+2026-12-26T03:37:17.7165917Z Added /home/runner/.local/bin to the path
+2026-12-26T03:37:17.7168468Z Added /opt/hostedtoolcache/uv/0.13.5/x86_64 to the path
+2026-12-26T03:37:17.7197053Z Set UV_CACHE_DIR to /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:37:17.7197796Z Successfully installed uv version 0.13.5
+2026-12-26T03:37:17.7201973Z Searching files using cache dependency glob: /home/runner/work/groundwork/groundwork/**/*requirements*.txt,/home/runner/work/groundwork/groundwork/**/*requirements*.in,/home/runner/work/groundwork/groundwork/**/*constraints*.txt,/home/runner/work/groundwork/groundwork/**/*constraints*.in,/home/runner/work/groundwork/groundwork/**/pyproject.toml,/home/runner/work/groundwork/groundwork/**/uv.lock,/home/runner/work/groundwork/groundwork/**/*.py.lock
+2026-12-26T03:37:17.7382949Z /home/runner/work/groundwork/groundwork/pyproject.toml
+2026-12-26T03:37:17.7431328Z /home/runner/work/groundwork/groundwork/uv.lock
+2026-12-26T03:37:17.7457060Z Found 2 files to hash.
+2026-12-26T03:37:17.8730044Z Trying to restore uv cache from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-unknown-pruned-883dae87ed8a99bc482420e5c1330ca0cce45497762213c30dae1ce8b9061565
+2026-12-26T03:37:18.0655454Z Cache hit for: setup-uv-1-x86_64-unknown-linux-gnu-unknown-pruned-883dae87ed8a99bc482420e5c1330ca0cce45497762213c30dae1ce8b9061565
+2026-12-26T03:37:18.0754105Z (node:2111) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-26T03:37:18.3485893Z Received 1698 of 1698 (100.0%), 0.0 MBs/sec
+2026-12-26T03:37:18.3486711Z Cache Size: ~0 MB (1698 B)
+2026-12-26T03:37:18.3516691Z [command]/usr/bin/tar -xf /home/runner/work/_temp/a582544a-c5a4-475f-b995-3426e41135c2/cache.tzst -P -C /home/runner/work/groundwork/groundwork --use-compress-program unzstd
+2026-12-26T03:37:18.3572507Z Cache restored successfully
+2026-12-26T03:37:18.3577227Z uv cache restored from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-unknown-pruned-883dae87ed8a99bc482420e5c1330ca0cce45497762213c30dae1ce8b9061565
+2026-12-26T03:37:18.3773014Z ##[group]Run uv sync --locked
+2026-12-26T03:37:18.3773445Z [36;1muv sync --locked[0m
+2026-12-26T03:37:18.3806673Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:37:18.3807074Z env:
+2026-12-26T03:37:18.3807291Z   HF_HUB_OFFLINE: 1
+2026-12-26T03:37:18.3807564Z   TRANSFORMERS_OFFLINE: 1
+2026-12-26T03:37:18.3807842Z   GROUNDWORK_DB: /tmp/groundwork-ci.sqlite3
+2026-12-26T03:37:18.3808172Z   GROUNDWORK_LOG_LEVEL: WARNING
+2026-12-26T03:37:18.3808463Z   DO_NOT_TRACK: 1
+2026-12-26T03:37:18.3808754Z   GROUNDWORK_RATE_LIMIT: 0
+2026-12-26T03:37:18.3809177Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:37:18.3809803Z ##[endgroup]
+2026-12-26T03:37:18.5237580Z Downloading cpython-3.13.17-linux-x86_64-gnu (download) (33.7MiB)
+2026-12-26T03:37:19.1182806Z  Downloaded cpython-3.13.17-linux-x86_64-gnu (download)
+2026-12-26T03:37:19.3053122Z Using CPython 3.13.17
+2026-12-26T03:37:19.3053530Z Creating virtual environment at: .venv
+2026-12-26T03:37:19.7605240Z Resolved 181 packages in 449ms
+2026-12-26T03:37:19.8430771Z Downloading sympy (6.0MiB)
+2026-12-26T03:37:19.8431651Z Downloading pypdfium2 (3.8MiB)
+2026-12-26T03:37:19.8432556Z Downloading pydantic-core (2.2MiB)
+2026-12-26T03:37:19.8433386Z Downloading ast-serialize (1.3MiB)
+2026-12-26T03:37:19.8434501Z Downloading pygments (1.2MiB)
+2026-12-26T03:37:19.8435081Z Downloading srsly (1.2MiB)
+2026-12-26T03:37:19.8604189Z Downloading pandas (11.4MiB)
+2026-12-26T03:37:19.8604880Z Downloading scipy (33.7MiB)
+2026-12-26T03:37:19.8620603Z Downloading scikit-learn (8.7MiB)
+2026-12-26T03:37:19.8621138Z Downloading tokenizers (3.2MiB)
+2026-12-26T03:37:19.8621571Z Downloading rapidfuzz (3.0MiB)
+2026-12-26T03:37:19.8622022Z Downloading networkx (2.0MiB)
+2026-12-26T03:37:19.8622463Z Downloading mypy (14.8MiB)
+2026-12-26T03:37:19.8622849Z Downloading lxml (5.0MiB)
+2026-12-26T03:37:19.8623260Z Downloading ruff (10.2MiB)
+2026-12-26T03:37:19.8623728Z Downloading hf-xet (4.1MiB)
+2026-12-26T03:37:19.8624186Z Downloading aiohttp (1.8MiB)
+2026-12-26T03:37:19.8624744Z Downloading kubernetes (7.2MiB)
+2026-12-26T03:37:19.8625270Z Downloading zstandard (5.3MiB)
+2026-12-26T03:37:19.8625757Z Downloading onnxruntime (26.5MiB)
+2026-12-26T03:37:19.8626330Z Downloading blis (13.6MiB)
+2026-12-26T03:37:19.8626830Z Downloading kernels (2.5MiB)
+2026-12-26T03:37:19.8627669Z Downloading sqlalchemy (4.5MiB)
+2026-12-26T03:37:19.8630254Z Downloading langchain-community (2.3MiB)
+2026-12-26T03:37:19.8632037Z Downloading numpy (15.0MiB)
+2026-12-26T03:37:19.8634597Z Downloading transformers (13.4MiB)
+2026-12-26T03:37:19.8635108Z Downloading thinc (4.1MiB)
+2026-12-26T03:37:19.8636549Z Downloading spacy (33.6MiB)
+2026-12-26T03:37:19.8638101Z Downloading llvmlite (56.9MiB)
+2026-12-26T03:37:19.8639685Z Downloading numba (3.7MiB)
+2026-12-26T03:37:19.8655062Z Downloading uvloop (4.3MiB)
+2026-12-26T03:37:19.8655651Z Downloading grpcio (7.0MiB)
+2026-12-26T03:37:19.8656166Z Downloading chromadb (22.2MiB)
+2026-12-26T03:37:19.8656783Z Downloading unstructured (1.6MiB)
+2026-12-26T03:37:19.8657477Z Downloading langsmith (1.1MiB)
+2026-12-26T03:37:19.8658062Z Downloading torch (199.8MiB)
+2026-12-26T03:37:20.0145880Z Downloading en-core-web-sm (12.2MiB)
+2026-12-26T03:37:20.2072086Z    Building langdetect==1.0.9
+2026-12-26T03:37:20.2275603Z  Downloaded langsmith
+2026-12-26T03:37:20.2537663Z  Downloaded pygments
+2026-12-26T03:37:20.2539885Z  Downloaded srsly
+2026-12-26T03:37:20.2721627Z  Downloaded ast-serialize
+2026-12-26T03:37:20.4124905Z  Downloaded unstructured
+2026-12-26T03:37:20.4570995Z  Downloaded aiohttp
+2026-12-26T03:37:20.4833898Z  Downloaded networkx
+2026-12-26T03:37:20.5136582Z  Downloaded pydantic-core
+2026-12-26T03:37:20.5453076Z  Downloaded langchain-community
+2026-12-26T03:37:20.6383222Z  Downloaded kernels
+2026-12-26T03:37:20.7601194Z  Downloaded en-core-web-sm
+2026-12-26T03:37:20.7928256Z  Downloaded rapidfuzz
+2026-12-26T03:37:20.8701496Z  Downloaded tokenizers
+2026-12-26T03:37:20.9440825Z  Downloaded numba
+2026-12-26T03:37:20.9708745Z  Downloaded pypdfium2
+2026-12-26T03:37:20.9965155Z  Downloaded thinc
+2026-12-26T03:37:21.0002311Z  Downloaded hf-xet
+2026-12-26T03:37:21.0177374Z  Downloaded uvloop
+2026-12-26T03:37:21.0484760Z  Downloaded sqlalchemy
+2026-12-26T03:37:21.1075642Z  Downloaded lxml
+2026-12-26T03:37:21.1225626Z  Downloaded zstandard
+2026-12-26T03:37:21.1796317Z  Downloaded sympy
+2026-12-26T03:37:21.2639969Z  Downloaded grpcio
+2026-12-26T03:37:21.3160883Z  Downloaded kubernetes
+2026-12-26T03:37:21.4551941Z  Downloaded scikit-learn
+2026-12-26T03:37:21.5210228Z  Downloaded ruff
+2026-12-26T03:37:21.6771138Z  Downloaded blis
+2026-12-26T03:37:21.7070739Z  Downloaded transformers
+2026-12-26T03:37:21.7290897Z  Downloaded pandas
+2026-12-26T03:37:21.7496734Z  Downloaded numpy
+2026-12-26T03:37:21.8141362Z  Downloaded mypy
+2026-12-26T03:37:21.8899833Z  Downloaded chromadb
+2026-12-26T03:37:21.9624791Z  Downloaded onnxruntime
+2026-12-26T03:37:22.0336760Z  Downloaded scipy
+2026-12-26T03:37:22.2175003Z  Downloaded llvmlite
+2026-12-26T03:37:22.3037074Z  Downloaded spacy
+2026-12-26T03:37:22.8628877Z       Built langdetect==1.0.9
+2026-12-26T03:37:24.3858111Z  Downloaded torch
+2026-12-26T03:37:24.3958130Z Prepared 177 packages in 4.63s
+2026-12-26T03:37:25.7057096Z Installed 177 packages in 1.30s
+2026-12-26T03:37:25.7057671Z  + aiofiles==25.1.0
+2026-12-26T03:37:25.7058058Z  + aiohappyeyeballs==2.7.1
+2026-12-26T03:37:25.7058400Z  + aiohttp==3.14.5
+2026-12-26T03:37:25.7058939Z  + aiohttp-retry==2.9.1
+2026-12-26T03:37:25.7059438Z  + aiosignal==1.4.0
+2026-12-26T03:37:25.7059743Z  + annotated-doc==0.0.7
+2026-12-26T03:37:25.7060086Z  + annotated-types==0.8.0
+2026-12-26T03:37:25.7060388Z  + anyio==4.16.0
+2026-12-26T03:37:25.7060657Z  + ast-serialize==0.13.1
+2026-12-26T03:37:25.7060947Z  + attrs==26.1.0
+2026-12-26T03:37:25.7061215Z  + bcrypt==5.1.0
+2026-12-26T03:37:25.7061489Z  + beautifulsoup4==4.15.0
+2026-12-26T03:37:25.7062031Z  + blis==1.3.4
+2026-12-26T03:37:25.7062331Z  + build==1.6.1
+2026-12-26T03:37:25.7068426Z  + catalogue==2.0.10
+2026-12-26T03:37:25.7068804Z  + certifi==2026.11.20
+2026-12-26T03:37:25.7069311Z  + charset-normalizer==3.5.3
+2026-12-26T03:37:25.7069732Z  + chromadb==1.5.9
+2026-12-26T03:37:25.7070101Z  + click==8.5.1
+2026-12-26T03:37:25.7070475Z  + cloudpathlib==0.26.0
+2026-12-26T03:37:25.7070862Z  + cloudpickle==3.1.3
+2026-12-26T03:37:25.7071270Z  + confection==1.3.4
+2026-12-26T03:37:25.7071657Z  + cymem==2.0.16
+2026-12-26T03:37:25.7072010Z  + distro==1.9.0
+2026-12-26T03:37:25.7072391Z  + durationpy==0.12
+2026-12-26T03:37:25.7073319Z  + emoji==2.16.0
+2026-12-26T03:37:25.7074257Z  + en-core-web-sm==3.8.0 (from https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl)
+2026-12-26T03:37:25.7075279Z  + et-xmlfile==2.0.0
+2026-12-26T03:37:25.7079751Z  + fastapi==0.165.2
+2026-12-26T03:37:25.7080256Z  + filelock==4.3.3
+2026-12-26T03:37:25.7081263Z  + filetype==1.2.0
+2026-12-26T03:37:25.7081642Z  + flatbuffers==25.12.19
+2026-12-26T03:37:25.7081983Z  + frozenlist==1.8.0
+2026-12-26T03:37:25.7082270Z  + fsspec==2026.9.0
+2026-12-26T03:37:25.7082616Z  + googleapis-common-protos==1.76.0
+2026-12-26T03:37:25.7082966Z  + groq==1.7.0
+2026-12-26T03:37:25.7083284Z  + grpcio==1.86.0
+2026-12-26T03:37:25.7083580Z  + h11==0.16.0
+2026-12-26T03:37:25.7083860Z  + hf-xet==1.8.0
+2026-12-26T03:37:25.7084148Z  + html5lib==1.1
+2026-12-26T03:37:25.7084465Z  + httpcore==1.0.9
+2026-12-26T03:37:25.7084821Z  + httpcore2==2.18.1
+2026-12-26T03:37:25.7085138Z  + httptools==0.9.0
+2026-12-26T03:37:25.7085457Z  + httpx==0.29.0
+2026-12-26T03:37:25.7085751Z  + httpx-sse==0.4.3
+2026-12-26T03:37:25.7086107Z  + httpx2==2.18.1
+2026-12-26T03:37:25.7086398Z  + huggingface-hub==2.6.0
+2026-12-26T03:37:25.7086707Z  + idna==3.21
+2026-12-26T03:37:25.7087007Z  + importlib-resources==7.1.0
+2026-12-26T03:37:25.7087330Z  + installer==0.7.0
+2026-12-26T03:37:25.7087608Z  + jinja2==3.1.6
+2026-12-26T03:37:25.7087895Z  + joblib==1.6.0
+2026-12-26T03:37:25.7088158Z  + jsonpatch==1.48
+2026-12-26T03:37:25.7088449Z  + jsonpointer==3.12
+2026-12-26T03:37:25.7088812Z  + jsonschema==4.26.0
+2026-12-26T03:37:25.7089964Z  + jsonschema-specifications==2025.9.1
+2026-12-26T03:37:25.7090382Z  + kernels==0.19.1
+2026-12-26T03:37:25.7090686Z  + kubernetes==37.0.3
+2026-12-26T03:37:25.7090991Z  + langchain-chroma==1.2.0
+2026-12-26T03:37:25.7091320Z  + langchain-classic==1.1.0
+2026-12-26T03:37:25.7091656Z  + langchain-community==0.4.2
+2026-12-26T03:37:25.7092003Z  + langchain-core==1.9.2
+2026-12-26T03:37:25.7092283Z  + langchain-groq==1.2.1
+2026-12-26T03:37:25.7092613Z  + langchain-huggingface==1.3.0
+2026-12-26T03:37:25.7093132Z  + langchain-protocol==0.0.22
+2026-12-26T03:37:25.7093549Z  + langchain-text-splitters==1.2.0
+2026-12-26T03:37:25.7093894Z  + langdetect==1.0.9
+2026-12-26T03:37:25.7094182Z  + langsmith==0.16.9
+2026-12-26T03:37:25.7094456Z  + librt==0.17.0
+2026-12-26T03:37:25.7094722Z  + llvmlite==0.50.0
+2026-12-26T03:37:25.7095001Z  + lxml==6.2.1
+2026-12-26T03:37:25.7095288Z  + markdown-it-py==4.3.0
+2026-12-26T03:37:25.7095817Z  + markupsafe==3.0.4
+2026-12-26T03:37:25.7096169Z  + mdurl==0.1.2
+2026-12-26T03:37:25.7096479Z  + mmh3==5.3.2
+2026-12-26T03:37:25.7096758Z  + mpmath==1.3.0
+2026-12-26T03:37:25.7097041Z  + multidict==7.2.1
+2026-12-26T03:37:25.7097325Z  + murmurhash==1.0.16
+2026-12-26T03:37:25.7097624Z  + mypy==2.4.1
+2026-12-26T03:37:25.7098090Z  + mypy-extensions==1.2.0
+2026-12-26T03:37:25.7098432Z  + narwhals==2.30.0
+2026-12-26T03:37:25.7098737Z  + networkx==3.7
+2026-12-26T03:37:25.7099034Z  + nh3==0.3.8
+2026-12-26T03:37:25.7099480Z  + numba==0.68.1
+2026-12-26T03:37:25.7099834Z  + numpy==2.5.5
+2026-12-26T03:37:25.7100155Z  + oauthlib==4.0.1
+2026-12-26T03:37:25.7100464Z  + olefile==0.47
+2026-12-26T03:37:25.7100772Z  + onnxruntime==1.32.0
+2026-12-26T03:37:25.7101141Z  + openpyxl==3.1.5
+2026-12-26T03:37:25.7101471Z  + opentelemetry-api==1.46.1
+2026-12-26T03:37:25.7101957Z  + opentelemetry-exporter-otlp-common==0.67b1
+2026-12-26T03:37:25.7102612Z  + opentelemetry-exporter-otlp-proto-common==1.46.1
+2026-12-26T03:37:25.7103202Z  + opentelemetry-exporter-otlp-proto-grpc==1.46.1
+2026-12-26T03:37:25.7103653Z  + opentelemetry-proto==1.46.1
+2026-12-26T03:37:25.7104082Z  + opentelemetry-sdk==1.46.1
+2026-12-26T03:37:25.7104400Z  + opentelemetry-semantic-conventions==0.67b1
+2026-12-26T03:37:25.7104712Z  + orjson==3.13.0
+2026-12-26T03:37:25.7104955Z  + overrides==7.7.0
+2026-12-26T03:37:25.7105234Z  + packaging==26.4
+2026-12-26T03:37:25.7105475Z  + pandas==3.1.2
+2026-12-26T03:37:25.7105715Z  + pathspec==1.1.1
+2026-12-26T03:37:25.7105952Z  + preshed==3.0.16
+2026-12-26T03:37:25.7106489Z  + propcache==0.5.4
+2026-12-26T03:37:25.7106785Z  + protobuf==7.36.2
+2026-12-26T03:37:25.7107626Z  + psutil==7.2.2
+2026-12-26T03:37:25.7108035Z  + pybase64==1.5.2
+2026-12-26T03:37:25.7108275Z  + pydantic==2.14.4
+2026-12-26T03:37:25.7108520Z  + pydantic-core==2.50.5
+2026-12-26T03:37:25.7108793Z  + pydantic-settings==2.16.4
+2026-12-26T03:37:25.7109063Z  + pygments==2.21.0
+2026-12-26T03:37:25.7109668Z  + pypdf==7.3.0
+2026-12-26T03:37:25.7109925Z  + pypdfium2==5.15.2
+2026-12-26T03:37:25.7110174Z  + pypika==0.51.1
+2026-12-26T03:37:25.7110443Z  + pyproject-hooks==1.3.3
+2026-12-26T03:37:25.7110731Z  + python-dateutil==4.0.0
+2026-12-26T03:37:25.7111004Z  + python-docx==1.2.0
+2026-12-26T03:37:25.7111283Z  + python-dotenv==1.2.4
+2026-12-26T03:37:25.7111583Z  + python-iso639==2026.11.7
+2026-12-26T03:37:25.7111854Z  + python-magic==0.4.27
+2026-12-26T03:37:25.7112124Z  + python-oxmsg==0.0.2
+2026-12-26T03:37:25.7112344Z  + pyyaml==6.0.4
+2026-12-26T03:37:25.7112570Z  + rapidfuzz==3.14.7
+2026-12-26T03:37:25.7112789Z  + referencing==0.37.0
+2026-12-26T03:37:25.7113011Z  + regex==2026.12.6
+2026-12-26T03:37:25.7113221Z  + requests==2.34.2
+2026-12-26T03:37:25.7113492Z  + requests-oauthlib==2.0.0
+2026-12-26T03:37:25.7113819Z  + requests-toolbelt==1.0.0
+2026-12-26T03:37:25.7114075Z  + rich==15.0.0
+2026-12-26T03:37:25.7114370Z  + rpds-py==2026.9.1
+2026-12-26T03:37:25.7114612Z  + ruff==0.17.7
+2026-12-26T03:37:25.7114824Z  + safetensors==0.8.0
+2026-12-26T03:37:25.7115081Z  + scikit-learn==1.9.1
+2026-12-26T03:37:25.7115306Z  + scipy==1.18.1
+2026-12-26T03:37:25.7115652Z  + sentence-transformers==6.3.0
+2026-12-26T03:37:25.7115912Z  + setuptools==84.2.1
+2026-12-26T03:37:25.7116156Z  + shellingham==1.5.4
+2026-12-26T03:37:25.7116376Z  + six==1.17.0
+2026-12-26T03:37:25.7116596Z  + smart-open==10.0.3
+2026-12-26T03:37:25.7116820Z  + sniffio==1.3.1
+2026-12-26T03:37:25.7117039Z  + soupsieve==4.1.4
+2026-12-26T03:37:25.7117252Z  + spacy==3.8.18
+2026-12-26T03:37:25.7117483Z  + spacy-legacy==3.0.12
+2026-12-26T03:37:25.7117721Z  + spacy-loggers==1.0.5
+2026-12-26T03:37:25.7117949Z  + sqlalchemy==2.1.10
+2026-12-26T03:37:25.7118222Z  + srsly==2.5.6
+2026-12-26T03:37:25.7118585Z  + starlette==1.10.0
+2026-12-26T03:37:25.7118821Z  + sympy==1.14.0
+2026-12-26T03:37:25.7119045Z  + tenacity==9.2.1
+2026-12-26T03:37:25.7119532Z  + thinc==8.3.14
+2026-12-26T03:37:25.7119764Z  + threadpoolctl==3.8.0
+2026-12-26T03:37:25.7120039Z  + tokenizers==0.23.3
+2026-12-26T03:37:25.7120284Z  + tomlkit==0.15.3
+2026-12-26T03:37:25.7120532Z  + torch==2.15.0+cpu
+2026-12-26T03:37:25.7120768Z  + tqdm==4.70.1
+2026-12-26T03:37:25.7121012Z  + transformers==5.27.0
+2026-12-26T03:37:25.7121269Z  + truststore==0.10.5
+2026-12-26T03:37:25.7121505Z  + typer==0.29.3
+2026-12-26T03:37:25.7121747Z  + typing-extensions==4.16.0
+2026-12-26T03:37:25.7121997Z  + typing-inspection==0.4.5
+2026-12-26T03:37:25.7122234Z  + tzdata==2026.6
+2026-12-26T03:37:25.7122455Z  + unstructured==0.27.39
+2026-12-26T03:37:25.7122711Z  + unstructured-client==0.47.0
+2026-12-26T03:37:25.7122952Z  + urllib3==2.8.0
+2026-12-26T03:37:25.7123175Z  + uuid-utils==0.20.0
+2026-12-26T03:37:25.7123394Z  + uvicorn==0.56.0
+2026-12-26T03:37:25.7123620Z  + uvloop==0.23.0
+2026-12-26T03:37:25.7123825Z  + wasabi==1.1.3
+2026-12-26T03:37:25.7124037Z  + watchfiles==1.3.0
+2026-12-26T03:37:25.7124256Z  + weasel==1.0.1
+2026-12-26T03:37:25.7124515Z  + webencodings==0.6.1
+2026-12-26T03:37:25.7124901Z  + websocket-client==1.9.2
+2026-12-26T03:37:25.7125211Z  + websockets==17.4
+2026-12-26T03:37:25.7125467Z  + wrapt==2.5.2
+2026-12-26T03:37:25.7125710Z  + xlrd==2.0.2
+2026-12-26T03:37:25.7125956Z  + xxhash==4.1.0
+2026-12-26T03:37:25.7126187Z  + yarl==1.25.1
+2026-12-26T03:37:25.7126416Z  + zstandard==0.26.0
+2026-12-26T03:37:25.8554391Z ##[group]Run uv run mypy
+2026-12-26T03:37:25.8554745Z [36;1muv run mypy[0m
+2026-12-26T03:37:25.8583116Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:37:25.8583434Z env:
+2026-12-26T03:37:25.8583672Z   HF_HUB_OFFLINE: 1
+2026-12-26T03:37:25.8583912Z   TRANSFORMERS_OFFLINE: 1
+2026-12-26T03:37:25.8584215Z   GROUNDWORK_DB: /tmp/groundwork-ci.sqlite3
+2026-12-26T03:37:25.8584723Z   GROUNDWORK_LOG_LEVEL: WARNING
+2026-12-26T03:37:25.8584989Z   DO_NOT_TRACK: 1
+2026-12-26T03:37:25.8585211Z   GROUNDWORK_RATE_LIMIT: 0
+2026-12-26T03:37:25.8585485Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:37:25.8585777Z ##[endgroup]
+2026-12-26T03:38:00.2883522Z Success: no issues found in 17 source files
+2026-12-26T03:38:00.3665723Z ##[group]Run uv run python -W error::ResourceWarning -m unittest discover -s tests
+2026-12-26T03:38:00.3666348Z [36;1muv run python -W error::ResourceWarning -m unittest discover -s tests[0m
+2026-12-26T03:38:00.3693463Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:38:00.3693761Z env:
+2026-12-26T03:38:00.3693982Z   HF_HUB_OFFLINE: 1
+2026-12-26T03:38:00.3694218Z   TRANSFORMERS_OFFLINE: 1
+2026-12-26T03:38:00.3694507Z   GROUNDWORK_DB: /tmp/groundwork-ci.sqlite3
+2026-12-26T03:38:00.3694824Z   GROUNDWORK_LOG_LEVEL: WARNING
+2026-12-26T03:38:00.3695069Z   DO_NOT_TRACK: 1
+2026-12-26T03:38:00.3695295Z   GROUNDWORK_RATE_LIMIT: 0
+2026-12-26T03:38:00.3695618Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:38:00.3695909Z ##[endgroup]
+2026-12-26T03:38:05.4047649Z ...........................2026-12-26 03:38:05,403 ERROR groundwork could not annotate source credibility
+2026-12-26T03:38:05.4048400Z Traceback (most recent call last):
+2026-12-26T03:38:05.4060303Z   File "/home/runner/work/groundwork/groundwork/groundwork/rag.py", line 308, in compare_sources_steps
+2026-12-26T03:38:05.4061123Z     credibility.annotate(step[1], {s: vector_store.get(where={"source": s}, include=["documents"])["documents"]
+2026-12-26T03:38:05.4061645Z                                       ^^^^^^^^^^^^^^^^
+2026-12-26T03:38:05.4061997Z AttributeError: 'bool' object has no attribute 'get'
+2026-12-26T03:38:17.8918462Z ..........................2026-12-26 03:38:17,889 ERROR groundwork.evaluation_api benchmark failed
+2026-12-26T03:38:17.8918957Z Traceback (most recent call last):
+2026-12-26T03:38:17.8920037Z   File "/home/runner/work/groundwork/groundwork/groundwork/evaluation_api.py", line 56, in work
+2026-12-26T03:38:17.8920882Z     report = evaluation.benchmark(generate, None if split == "all" else split,
+2026-12-26T03:38:17.8921604Z                                   cancelled=job.cancelled.is_set, progress=report_progress, rerank=rerank)
+2026-12-26T03:38:17.8922798Z   File "/home/runner/.local/share/uv/python/cpython-3.13.17-linux-x86_64-gnu/lib/python3.13/unittest/mock.py", line 1169, in __call__
+2026-12-26T03:38:17.8923569Z     return self._mock_call(*args, **kwargs)
+2026-12-26T03:38:17.8924059Z            ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+2026-12-26T03:38:17.8924725Z   File "/home/runner/.local/share/uv/python/cpython-3.13.17-linux-x86_64-gnu/lib/python3.13/unittest/mock.py", line 1173, in _mock_call
+2026-12-26T03:38:17.8925699Z     return self._execute_mock_call(*args, **kwargs)
+2026-12-26T03:38:17.8926182Z            ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+2026-12-26T03:38:17.8926999Z   File "/home/runner/.local/share/uv/python/cpython-3.13.17-linux-x86_64-gnu/lib/python3.13/unittest/mock.py", line 1234, in _execute_mock_call
+2026-12-26T03:38:17.8927798Z     raise effect
+2026-12-26T03:38:17.8928202Z RuntimeError: model missing
+2026-12-26T03:38:18.1816159Z ................F...2026-12-26 03:38:18,180 ERROR groundwork could not annotate source credibility
+2026-12-26T03:38:18.1816915Z Traceback (most recent call last):
+2026-12-26T03:38:18.1818092Z   File "/home/runner/work/groundwork/groundwork/groundwork/rag.py", line 308, in compare_sources_steps
+2026-12-26T03:38:18.1818787Z     credibility.annotate(step[1], {s: vector_store.get(where={"source": s}, include=["documents"])["documents"]
+2026-12-26T03:38:18.1819579Z                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+2026-12-26T03:38:18.1819949Z TypeError: 'Mock' object is not subscriptable
+2026-12-26T03:38:24.5795087Z ....2026-12-26 03:38:24,578 ERROR groundwork could not load a source
+2026-12-26T03:38:24.5795549Z Traceback (most recent call last):
+2026-12-26T03:38:24.5796637Z   File "/home/runner/work/groundwork/groundwork/groundwork/rag.py", line 147, in process_urls
+2026-12-26T03:38:24.5797125Z     texts = source_texts(session, source, fresh)
+2026-12-26T03:38:24.5800751Z   File "/home/runner/work/groundwork/groundwork/groundwork/rag.py", line 114, in source_texts
+2026-12-26T03:38:24.5801663Z     data = load_page(source)  # validates every hop again, right before each request
+2026-12-26T03:38:24.5802425Z   File "/home/runner/.local/share/uv/python/cpython-3.13.17-linux-x86_64-gnu/lib/python3.13/unittest/mock.py", line 1169, in __call__
+2026-12-26T03:38:24.5803016Z     return self._mock_call(*args, **kwargs)
+2026-12-26T03:38:24.5803360Z            ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+2026-12-26T03:38:24.5804057Z   File "/home/runner/.local/share/uv/python/cpython-3.13.17-linux-x86_64-gnu/lib/python3.13/unittest/mock.py", line 1173, in _mock_call
+2026-12-26T03:38:24.5804683Z     return self._execute_mock_call(*args, **kwargs)
+2026-12-26T03:38:24.5805065Z            ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+2026-12-26T03:38:24.5805742Z   File "/home/runner/.local/share/uv/python/cpython-3.13.17-linux-x86_64-gnu/lib/python3.13/unittest/mock.py", line 1240, in _execute_mock_call
+2026-12-26T03:38:24.5806401Z     result = effect(*args, **kwargs)
+2026-12-26T03:38:24.5806961Z   File "/home/runner/work/groundwork/groundwork/tests/test_research.py", line 88, in load
+2026-12-26T03:38:24.5807540Z     raise value
+2026-12-26T03:38:24.5807831Z RuntimeError: offline
+2026-12-26T03:38:24.7214100Z ........2026-12-26 03:38:24,721 WARNING groundwork GROUNDWORK_RATE_LIMIT is not a number; using 30
+2026-12-26T03:38:24.9898459Z ......2026-12-26 03:38:24,989 WARNING unstructured Thank you for using Unstructured Open Source! Try Unstructured's commercial offering for improved output quality. 10,000 free pages to start. Learn more: https://transform.unstructured.io/?utm_source=unstructured_oss Hide this notice: UNSTRUCTURED_DISABLE_NOTICE=1
+2026-12-26T03:38:26.5491052Z ...................................
+2026-12-26T03:38:26.5491698Z ======================================================================
+2026-12-26T03:38:26.5492347Z FAIL: test_perfect_and_miss (test_metrics.RetrievalMetricTests.test_perfect_and_miss)
+2026-12-26T03:38:26.5493025Z ----------------------------------------------------------------------
+2026-12-26T03:38:26.5493677Z Traceback (most recent call last):
+2026-12-26T03:38:26.5494491Z   File "/home/runner/work/groundwork/groundwork/tests/test_metrics.py", line 21, in test_perfect_and_miss
+2026-12-26T03:38:26.5495375Z     self.assertEqual((perfect["recall"], perfect["rr"], perfect["ndcg"]), (1.0, 1.0, 1.0))
+2026-12-26T03:38:26.5495918Z     ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-26T03:38:26.5496484Z AssertionError: Tuples differ: (1.0, 0.5, 1.0) != (1.0, 1.0, 1.0)
+2026-12-26T03:38:26.5496859Z 
+2026-12-26T03:38:26.5496997Z First differing element 1:
+2026-12-26T03:38:26.5497289Z 0.5
+2026-12-26T03:38:26.5497595Z 1.0
+2026-12-26T03:38:26.5497739Z 
+2026-12-26T03:38:26.5497862Z - (1.0, 0.5, 1.0)
+2026-12-26T03:38:26.5498179Z ?        --
+2026-12-26T03:38:26.5498351Z 
+2026-12-26T03:38:26.5498471Z + (1.0, 1.0, 1.0)
+2026-12-26T03:38:26.5498770Z ?       ++
+2026-12-26T03:38:26.5498935Z 
+2026-12-26T03:38:26.5498940Z 
+2026-12-26T03:38:26.5499169Z ----------------------------------------------------------------------
+2026-12-26T03:38:26.5499833Z Ran 126 tests in 21.310s
+2026-12-26T03:38:26.5500047Z 
+2026-12-26T03:38:26.5500189Z FAILED (failures=1)
+2026-12-26T03:38:26.5561228Z ok
+2026-12-26T03:38:28.5213252Z ##[error]Process completed with exit code 1.
+2026-12-26T03:38:28.5318655Z ##[group]Run actions/upload-artifact@v4
+2026-12-26T03:38:28.5318949Z with:
+2026-12-26T03:38:28.5319306Z   name: playwright-report
+2026-12-26T03:38:28.5319724Z   path: playwright-report/
+test-results/
+
+2026-12-26T03:38:28.5320012Z   retention-days: 7
+2026-12-26T03:38:28.5320264Z   if-no-files-found: warn
+2026-12-26T03:38:28.5320703Z   compression-level: 6
+2026-12-26T03:38:28.5320947Z   overwrite: false
+2026-12-26T03:38:28.5321179Z   include-hidden-files: false
+2026-12-26T03:38:28.5321426Z env:
+2026-12-26T03:38:28.5321636Z   HF_HUB_OFFLINE: 1
+2026-12-26T03:38:28.5321859Z   TRANSFORMERS_OFFLINE: 1
+2026-12-26T03:38:28.5322140Z   GROUNDWORK_DB: /tmp/groundwork-ci.sqlite3
+2026-12-26T03:38:28.5322422Z   GROUNDWORK_LOG_LEVEL: WARNING
+2026-12-26T03:38:28.5322662Z   DO_NOT_TRACK: 1
+2026-12-26T03:38:28.5322887Z   GROUNDWORK_RATE_LIMIT: 0
+2026-12-26T03:38:28.5323159Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:38:28.5323462Z ##[endgroup]
+2026-12-26T03:38:28.6979441Z (node:2495) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-26T03:38:28.6980847Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-26T03:38:28.7024440Z Multiple search paths detected. Calculating the least common ancestor of all paths
+2026-12-26T03:38:28.7026703Z The least common ancestor is /home/runner/work/groundwork/groundwork. This will be the root directory of the artifact
+2026-12-26T03:38:28.7047622Z ##[warning]No files were found with the provided path: playwright-report/
+test-results/. No artifacts will be uploaded.
+2026-12-26T03:38:28.7313981Z Post job cleanup.
+2026-12-26T03:38:28.8236206Z [command]/usr/bin/git version
+2026-12-26T03:38:28.8280183Z git version 2.56.1
+2026-12-26T03:38:28.8311088Z Temporarily overriding HOME='/home/runner/work/_temp/15a9cf72-2131-4c53-b54b-823b2b7c10fd' before making global git config changes
+2026-12-26T03:38:28.8312492Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-26T03:38:28.8315722Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/groundwork/groundwork
+2026-12-26T03:38:28.8363902Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-26T03:38:28.8398243Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-26T03:38:28.8655473Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-26T03:38:28.8679794Z http.https://github.com/.extraheader
+2026-12-26T03:38:28.8690147Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-26T03:38:28.8737938Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-26T03:38:28.8996912Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-26T03:38:28.9033274Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-26T03:38:28.9510313Z Cleaning up orphan processes
+2026-12-26T03:38:28.9873678Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/upload-artifact@v4, astral-sh/setup-uv@v6. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

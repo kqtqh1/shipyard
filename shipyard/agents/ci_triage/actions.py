@@ -1,15 +1,18 @@
 """Turn a classification into proposed actions. Plain code: the model never chooses actions.
 
-Everything comes from the policy on `main` (threshold, re-run rules, allowed action ids) and from
-`labels.yml` on `main` (only labels listed there are proposed). The kit's defaults apply only when
-the policy could not be loaded, and the result says so.
+Everything comes from the validated policy on `main` (categories, threshold, re-run rules, allowed
+action ids) and from `labels.yml` on `main` (only labels listed there are proposed). There are no
+built-in fallback values: if the policy is missing or invalid, nothing is acted on and only
+`needs-human-triage` is proposed (fail closed).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from shipyard.agents.ci_triage.schemas import ProposedAction, TriageResult
+from pydantic import BaseModel, Field, ValidationError
+
+from shipyard.agents.ci_triage.schemas import Category, ProposedAction, TriageResult
 
 CATEGORY_LABELS = {
     "code_bug": "ci:code-bug",
@@ -22,34 +25,56 @@ CATEGORY_LABELS = {
 HUMAN_TRIAGE_LABEL = "needs-human-triage"
 COMMENT_MARKER = "<!-- shipyard:ci-triage run={run_id} attempt={attempt} job={job_id} -->"
 
-# Values of shipyard_kit/templates/policy.yaml, used only if policy.yaml is missing on main.
-DEFAULT_TRIAGE_POLICY = {
-    "min_confidence_to_act": 0.6,
-    "rerun": {"allowed_categories": ["flaky_test"], "max_reruns_per_run": 1},
-}
-DEFAULT_ALLOWED_ACTIONS = ["post_comment", "update_summary_comment", "add_labels", "submit_review",
-                           "rerun_failed_jobs", "merge"]
+class RerunRules(BaseModel):
+    allowed_categories: list[Category]
+    max_reruns_per_run: int = Field(strict=True, ge=0)
 
 
-def triage_policy(policy: dict[str, Any] | None) -> tuple[dict[str, Any], list[str], bool]:
-    """(ci_triage section, allowed action ids, loaded_from_main)."""
-    if not isinstance(policy, dict):
-        return DEFAULT_TRIAGE_POLICY, DEFAULT_ALLOWED_ACTIONS, False
-    section = {**DEFAULT_TRIAGE_POLICY, **(policy.get("ci_triage") or {})}
-    allowed = (policy.get("actions") or {}).get("allowed") or []
-    return section, list(allowed), True
+class CITriageRules(BaseModel):
+    categories: list[Category] = Field(min_length=1)
+    rerun: RerunRules
+    min_confidence_to_act: float = Field(strict=True, ge=0, le=1)
 
 
-def min_confidence(policy: dict[str, Any] | None) -> float:
-    return float(triage_policy(policy)[0]["min_confidence_to_act"])
+class AllowedActions(BaseModel):
+    allowed: list[str]
+
+
+class TriagePolicy(BaseModel):
+    """The parts of `.shipyard/policy.yaml` the triage agent uses. Other sections are ignored here."""
+
+    ci_triage: CITriageRules
+    actions: AllowedActions
+
+
+def load_triage_policy(policy: dict[str, Any] | None) -> tuple[TriagePolicy | None, str | None]:
+    """(validated policy, problem). Exactly one of them is None."""
+    if policy is None:
+        return None, "policy.yaml missing on main"
+    try:
+        return TriagePolicy.model_validate(policy), None
+    except ValidationError as exc:
+        where = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors(include_url=False)[:3])
+        return None, f"policy.yaml on main is invalid ({where})"
+
+
+def min_confidence(policy: dict[str, Any] | None) -> float | None:
+    """The policy's threshold, or None (never act) when the policy is missing or invalid."""
+    rules, _ = load_triage_policy(policy)
+    return rules.ci_triage.min_confidence_to_act if rules else None
+
+
+def category_enabled(policy: dict[str, Any] | None, category: str) -> bool:
+    rules, _ = load_triage_policy(policy)
+    return rules is not None and category in rules.ci_triage.categories
 
 
 def propose_actions(
     result: TriageResult, policy: dict[str, Any] | None, labels: list[dict[str, Any]] | None
 ) -> tuple[list[ProposedAction], list[str]]:
     """Proposed actions for `result`, and notes about anything the policy or labels removed."""
-    section, allowed, from_main = triage_policy(policy)
-    notes = [] if from_main else ["policy.yaml missing on main: kit defaults used; policy engine will restrict writes"]
+    rules, problem = load_triage_policy(policy)
+    notes = [f"{problem}: nothing acted on, only {HUMAN_TRIAGE_LABEL} proposed"] if problem else []
     known_labels = {label.get("name") for label in labels or [] if isinstance(label, dict)}
 
     def label(name: str) -> list[str]:
@@ -59,17 +84,25 @@ def propose_actions(
         return [name]
 
     actions: list[ProposedAction] = []
+    if rules is None:  # fail closed: no threshold, rules or allow-list to act on
+        if wanted := label(HUMAN_TRIAGE_LABEL):
+            actions.append(ProposedAction(action="add_labels", labels=wanted, reason=problem or "no policy"))
+        return actions, notes
     if not result.acted:
         if wanted := label(HUMAN_TRIAGE_LABEL):
-            reason = ("category unknown" if result.category == "unknown"
-                      else f"confidence {result.confidence:.2f} below {section['min_confidence_to_act']}")
+            if result.category == "unknown":
+                reason = "category unknown"
+            elif result.category not in rules.ci_triage.categories:
+                reason = f"category {result.category!r} is not in the policy's ci_triage.categories"
+            else:
+                reason = f"confidence {result.confidence:.2f} below {rules.ci_triage.min_confidence_to_act}"
             actions.append(ProposedAction(action="add_labels", labels=wanted, reason=reason))
     else:
         if wanted := label(CATEGORY_LABELS[result.category]):
             actions.append(ProposedAction(action="add_labels", labels=wanted, reason=f"classified {result.category}"))
-        rerun = section.get("rerun") or {}
-        if result.category in (rerun.get("allowed_categories") or []):
-            if result.run_attempt <= int(rerun.get("max_reruns_per_run", 0)):
+        rerun = rules.ci_triage.rerun
+        if result.category in rerun.allowed_categories:
+            if result.run_attempt <= rerun.max_reruns_per_run:
                 actions.append(ProposedAction(
                     action="rerun_failed_jobs", run_id=result.run_id,
                     reason=f"{result.category}: re-run once (attempt {result.run_attempt})",
@@ -79,6 +112,7 @@ def propose_actions(
         actions.append(ProposedAction(action="post_comment", body=render_comment(result, notes),
                                       reason="explain the failure on the PR"))
 
+    allowed = set(rules.actions.allowed)
     kept = [a for a in actions if a.action in allowed]
     notes += [f"action {a.action!r} is not in actions.allowed; not proposed" for a in actions if a.action not in allowed]
     return kept, notes

@@ -22,7 +22,7 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from shipyard.agents.ci_triage.actions import min_confidence, propose_actions
+from shipyard.agents.ci_triage.actions import category_enabled, min_confidence, propose_actions
 from shipyard.agents.ci_triage.log_reducer import ReducedLog, clean_lines, reduce_log
 from shipyard.agents.ci_triage.prompts import (
     SYSTEM_PROMPT,
@@ -251,7 +251,8 @@ def build_triage_graph(deps: TriageDeps):
             log_stats=LogStats.of(reduced) if reduced else None, model=deps.model,
             tool_calls_used=state.get("tool_calls_used", 0), trace=state.get("trace", []),
         )
-        result.acted = result.category != "unknown" and result.confidence >= threshold
+        result.acted = (result.category != "unknown" and threshold is not None and result.confidence >= threshold
+                        and category_enabled(state.get("policy"), result.category))
         if result.acted and result.category == "code_bug" and result.suspected_file_in_pr:
             result.handoff = ReviewHandoff(file=result.suspected_file, line=result.suspected_line,
                                            failing_test=result.failing_test,

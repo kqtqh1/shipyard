@@ -1,0 +1,252 @@
+﻿2026-12-26T03:37:34.1426635Z Current runner version: '2.338.2'
+2026-12-26T03:37:34.1450991Z ##[group]Runner Image Provisioner
+2026-12-26T03:37:34.1451819Z Hosted Compute Agent
+2026-12-26T03:37:34.1452404Z Version: 20261207.648
+2026-12-26T03:37:34.1453152Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-26T03:37:34.1453914Z Build Date: 2026-12-07T12:11:09Z
+2026-12-26T03:37:34.1454676Z Worker ID: {518dddbc-7e7a-4801-b923-b9de6f19d7be}
+2026-12-26T03:37:34.1455397Z Region: eastus
+2026-12-26T03:37:34.1455977Z Cloud: Azure
+2026-12-26T03:37:34.1456536Z ##[endgroup]
+2026-12-26T03:37:34.1458296Z ##[group]Operating System
+2026-12-26T03:37:34.1459066Z Ubuntu
+2026-12-26T03:37:34.1459590Z 26.04.1
+2026-12-26T03:37:34.1460139Z LTS
+2026-12-26T03:37:34.1460711Z ##[endgroup]
+2026-12-26T03:37:34.1461295Z ##[group]Runner Image
+2026-12-26T03:37:34.1461970Z Image: ubuntu-26.04
+2026-12-26T03:37:34.1462571Z Version: 20261214.36.1
+2026-12-26T03:37:34.1463874Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-26T03:37:34.1465469Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+2026-12-26T03:37:34.1466455Z ##[endgroup]
+2026-12-26T03:37:34.1467597Z ##[group]GITHUB_TOKEN Permissions
+2026-12-26T03:37:34.1469886Z Contents: read
+2026-12-26T03:37:34.1470527Z Metadata: read
+2026-12-26T03:37:34.1471210Z ##[endgroup]
+2026-12-26T03:37:34.1473233Z Secret source: Actions
+2026-12-26T03:37:34.1474287Z Cache mode: write
+2026-12-26T03:37:34.1475019Z Prepare workflow directory
+2026-12-26T03:37:34.1802887Z Prepare all required actions
+2026-12-26T03:37:34.1871917Z Getting action download info
+2026-12-26T03:37:34.3649404Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-26T03:37:34.4748043Z Download action repository 'astral-sh/setup-uv@v6' (SHA:d0cc045d04ccac9d8b7881df0226f9e82c39688e)
+2026-12-26T03:37:34.7619393Z Complete job name: lint
+2026-12-26T03:37:34.8480501Z ##[group]Run actions/checkout@v4
+2026-12-26T03:37:34.8481796Z with:
+2026-12-26T03:37:34.8482292Z   repository: kqtqh1/groundwork
+2026-12-26T03:37:34.8486124Z   token: ***
+2026-12-26T03:37:34.8486595Z   ssh-strict: true
+2026-12-26T03:37:34.8487057Z   ssh-user: git
+2026-12-26T03:37:34.8487535Z   persist-credentials: true
+2026-12-26T03:37:34.8488237Z   clean: true
+2026-12-26T03:37:34.8488732Z   sparse-checkout-cone-mode: true
+2026-12-26T03:37:34.8489278Z   fetch-depth: 1
+2026-12-26T03:37:34.8489738Z   fetch-tags: false
+2026-12-26T03:37:34.8490207Z   show-progress: true
+2026-12-26T03:37:34.8490687Z   lfs: false
+2026-12-26T03:37:34.8491129Z   submodules: false
+2026-12-26T03:37:34.8491604Z   set-safe-directory: true
+2026-12-26T03:37:34.8492142Z   allow-unsafe-pr-checkout: false
+2026-12-26T03:37:34.8492994Z ##[endgroup]
+2026-12-26T03:37:34.9501523Z Syncing repository: kqtqh1/groundwork
+2026-12-26T03:37:34.9503351Z ##[group]Getting Git version info
+2026-12-26T03:37:34.9504438Z Working directory is '/home/runner/work/groundwork/groundwork'
+2026-12-26T03:37:34.9506468Z [command]/usr/bin/git version
+2026-12-26T03:37:34.9532763Z git version 2.56.1
+2026-12-26T03:37:34.9554115Z ##[endgroup]
+2026-12-26T03:37:34.9569655Z Temporarily overriding HOME='/home/runner/work/_temp/b9edff82-a18b-4bb4-aeaa-ebef07cea256' before making global git config changes
+2026-12-26T03:37:34.9572438Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-26T03:37:34.9574663Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:34.9651354Z Deleting the contents of '/home/runner/work/groundwork/groundwork'
+2026-12-26T03:37:34.9654472Z ##[group]Initializing the repository
+2026-12-26T03:37:34.9659184Z [command]/usr/bin/git init /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:34.9793776Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-26T03:37:34.9795578Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-26T03:37:34.9797517Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-26T03:37:34.9798970Z hint: call:
+2026-12-26T03:37:34.9799610Z hint:
+2026-12-26T03:37:34.9800410Z hint: 	git config --global init.defaultBranch <name>
+2026-12-26T03:37:34.9801437Z hint:
+2026-12-26T03:37:34.9802452Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-26T03:37:34.9803990Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-26T03:37:34.9805208Z hint:
+2026-12-26T03:37:34.9805912Z hint: 	git branch -m <name>
+2026-12-26T03:37:34.9806695Z hint:
+2026-12-26T03:37:34.9807925Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-26T03:37:34.9809692Z Initialized empty Git repository in /home/runner/work/groundwork/groundwork/.git/
+2026-12-26T03:37:34.9816965Z [command]/usr/bin/git remote add origin https://github.com/kqtqh1/groundwork
+2026-12-26T03:37:34.9884765Z ##[endgroup]
+2026-12-26T03:37:34.9896466Z ##[group]Disabling automatic garbage collection
+2026-12-26T03:37:34.9898257Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-26T03:37:34.9932471Z ##[endgroup]
+2026-12-26T03:37:34.9934292Z ##[group]Setting up auth
+2026-12-26T03:37:34.9940582Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-26T03:37:34.9990018Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-26T03:37:35.0535765Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-26T03:37:35.0572374Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-26T03:37:35.0843874Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-26T03:37:35.0878826Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-26T03:37:35.1158804Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-26T03:37:35.1232033Z ##[endgroup]
+2026-12-26T03:37:35.1234147Z ##[group]Fetching the repository
+2026-12-26T03:37:35.1245618Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +5efc05e98451115399cfa5a05412bf5c2de416af:refs/remotes/pull/6/merge
+2026-12-26T03:37:35.3708688Z From https://github.com/kqtqh1/groundwork
+2026-12-26T03:37:35.3709997Z  * [new ref]         5efc05e98451115399cfa5a05412bf5c2de416af -> pull/6/merge
+2026-12-26T03:37:35.3714882Z ##[endgroup]
+2026-12-26T03:37:35.3716184Z ##[group]Determining the checkout info
+2026-12-26T03:37:35.3718271Z ##[endgroup]
+2026-12-26T03:37:35.3724222Z [command]/usr/bin/git sparse-checkout disable
+2026-12-26T03:37:35.3782032Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-26T03:37:35.3812822Z ##[group]Checking out the ref
+2026-12-26T03:37:35.3815780Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/6/merge
+2026-12-26T03:37:35.4074501Z Note: switching to 'refs/remotes/pull/6/merge'.
+2026-12-26T03:37:35.4075043Z 
+2026-12-26T03:37:35.4075527Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-26T03:37:35.4076627Z changes and commit them, and you can discard any commits you make in this
+2026-12-26T03:37:35.4078012Z state without impacting any branches by switching back to a branch.
+2026-12-26T03:37:35.4078668Z 
+2026-12-26T03:37:35.4079156Z If you want to create a new branch to retain commits you create, you may
+2026-12-26T03:37:35.4080223Z do so (now or later) by using -c with the switch command. Example:
+2026-12-26T03:37:35.4080755Z 
+2026-12-26T03:37:35.4081171Z   git switch -c <new-branch-name>
+2026-12-26T03:37:35.4081597Z 
+2026-12-26T03:37:35.4082158Z Or undo this operation with:
+2026-12-26T03:37:35.4082643Z 
+2026-12-26T03:37:35.4082947Z   git switch -
+2026-12-26T03:37:35.4083270Z 
+2026-12-26T03:37:35.4083759Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-26T03:37:35.4084384Z 
+2026-12-26T03:37:35.4085186Z HEAD is now at 5efc05e Merge cf8e762c9578812dd10bac10eb462501a46d8575 into ba12a18217600621f9b1ed51294a626c8707ae1a
+2026-12-26T03:37:35.4088768Z ##[endgroup]
+2026-12-26T03:37:35.4131542Z [command]/usr/bin/git log -1 --format=%H
+2026-12-26T03:37:35.4155922Z 5efc05e98451115399cfa5a05412bf5c2de416af
+2026-12-26T03:37:35.4553813Z ##[group]Run astral-sh/setup-uv@v6
+2026-12-26T03:37:35.4554447Z with:
+2026-12-26T03:37:35.4554892Z   version: 0.13.5
+2026-12-26T03:37:35.4555369Z   enable-cache: true
+2026-12-26T03:37:35.4555871Z   activate-environment: false
+2026-12-26T03:37:35.4556542Z   working-directory: /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:35.4557269Z   server-url: https://github.com
+2026-12-26T03:37:35.4561549Z   github-token: ***
+2026-12-26T03:37:35.4562644Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-26T03:37:35.4563793Z   restore-cache: true
+2026-12-26T03:37:35.4564282Z   save-cache: true
+2026-12-26T03:37:35.4564753Z   prune-cache: true
+2026-12-26T03:37:35.4565260Z   ignore-nothing-to-cache: false
+2026-12-26T03:37:35.4565841Z   ignore-empty-workdir: false
+2026-12-26T03:37:35.4566399Z   add-problem-matchers: true
+2026-12-26T03:37:35.4566919Z ##[endgroup]
+2026-12-26T03:37:35.6466209Z (node:2301) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-26T03:37:35.6468323Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-26T03:37:35.6610805Z manifest-file not provided, reading from local file.
+2026-12-26T03:37:35.6649909Z manifest-file does not contain version 0.13.5, arch x86_64, platform unknown-linux-gnu. Falling back to GitHub releases.
+2026-12-26T03:37:35.6654460Z Downloading uv from "https://github.com/astral-sh/uv/releases/download/0.13.5/uv-x86_64-unknown-linux-gnu.tar.gz" ...
+2026-12-26T03:37:35.9084682Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/09e14a5c-cd94-449a-832b-4055400d25ea -f /home/runner/work/_temp/8d24e0bd-4e0d-49c9-9e53-d33aa9fabba9
+2026-12-26T03:37:36.1164141Z Added /home/runner/.local/bin to the path
+2026-12-26T03:37:36.1168767Z Added /opt/hostedtoolcache/uv/0.13.5/x86_64 to the path
+2026-12-26T03:37:36.1189186Z Set UV_CACHE_DIR to /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:37:36.1189944Z Successfully installed uv version 0.13.5
+2026-12-26T03:37:36.1191834Z Searching files using cache dependency glob: /home/runner/work/groundwork/groundwork/**/*requirements*.txt,/home/runner/work/groundwork/groundwork/**/*requirements*.in,/home/runner/work/groundwork/groundwork/**/*constraints*.txt,/home/runner/work/groundwork/groundwork/**/*constraints*.in,/home/runner/work/groundwork/groundwork/**/pyproject.toml,/home/runner/work/groundwork/groundwork/**/uv.lock,/home/runner/work/groundwork/groundwork/**/*.py.lock
+2026-12-26T03:37:36.1409957Z /home/runner/work/groundwork/groundwork/pyproject.toml
+2026-12-26T03:37:36.1462608Z /home/runner/work/groundwork/groundwork/uv.lock
+2026-12-26T03:37:36.1489595Z Found 2 files to hash.
+2026-12-26T03:37:36.2560346Z Trying to restore uv cache from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-unknown-pruned-883dae87ed8a99bc482420e5c1330ca0cce45497762213c30dae1ce8b9061565
+2026-12-26T03:37:36.3011925Z Cache hit for: setup-uv-1-x86_64-unknown-linux-gnu-unknown-pruned-883dae87ed8a99bc482420e5c1330ca0cce45497762213c30dae1ce8b9061565
+2026-12-26T03:37:36.3165332Z (node:2301) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-26T03:37:36.3805425Z Received 1698 of 1698 (100.0%), 0.1 MBs/sec
+2026-12-26T03:37:36.3806625Z Cache Size: ~0 MB (1698 B)
+2026-12-26T03:37:36.3841923Z [command]/usr/bin/tar -xf /home/runner/work/_temp/3b0bed4d-5011-450b-9646-2512a1026134/cache.tzst -P -C /home/runner/work/groundwork/groundwork --use-compress-program unzstd
+2026-12-26T03:37:36.3908662Z Cache restored successfully
+2026-12-26T03:37:36.3913760Z uv cache restored from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-unknown-pruned-883dae87ed8a99bc482420e5c1330ca0cce45497762213c30dae1ce8b9061565
+2026-12-26T03:37:36.4156327Z ##[group]Run uv sync --locked --only-group dev
+2026-12-26T03:37:36.4157104Z [36;1muv sync --locked --only-group dev[0m
+2026-12-26T03:37:36.4211636Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:37:36.4212185Z env:
+2026-12-26T03:37:36.4212700Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:37:36.4213326Z ##[endgroup]
+2026-12-26T03:37:36.6123047Z Downloading cpython-3.13.17-linux-x86_64-gnu (download) (33.7MiB)
+2026-12-26T03:37:37.1774264Z  Downloaded cpython-3.13.17-linux-x86_64-gnu (download)
+2026-12-26T03:37:37.3253318Z Using CPython 3.13.17
+2026-12-26T03:37:37.3253879Z Creating virtual environment at: .venv
+2026-12-26T03:37:37.4539685Z Resolved 181 packages in 119ms
+2026-12-26T03:37:37.4684136Z Downloading ast-serialize (1.3MiB)
+2026-12-26T03:37:37.4685188Z Downloading mypy (14.8MiB)
+2026-12-26T03:37:37.4716112Z Downloading ruff (10.2MiB)
+2026-12-26T03:37:37.4917407Z  Downloaded ast-serialize
+2026-12-26T03:37:37.5543986Z  Downloaded ruff
+2026-12-26T03:37:37.6451372Z  Downloaded mypy
+2026-12-26T03:37:37.6453999Z Prepared 7 packages in 190ms
+2026-12-26T03:37:37.6727060Z Installed 7 packages in 27ms
+2026-12-26T03:37:37.6727873Z  + ast-serialize==0.13.1
+2026-12-26T03:37:37.6728317Z  + librt==0.17.0
+2026-12-26T03:37:37.6728745Z  + mypy==2.4.1
+2026-12-26T03:37:37.6729151Z  + mypy-extensions==1.2.0
+2026-12-26T03:37:37.6729566Z  + pathspec==1.1.1
+2026-12-26T03:37:37.6729896Z  + ruff==0.17.7
+2026-12-26T03:37:37.6730346Z  + typing-extensions==4.16.0
+2026-12-26T03:37:37.6825814Z ##[group]Run uv run --no-sync ruff check .
+2026-12-26T03:37:37.6826194Z [36;1muv run --no-sync ruff check .[0m
+2026-12-26T03:37:37.6865014Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:37:37.6865277Z env:
+2026-12-26T03:37:37.6865548Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-26T03:37:37.6865864Z ##[endgroup]
+2026-12-26T03:37:37.8507072Z F401 [*] `os` imported but unused
+2026-12-26T03:37:37.8507959Z   --> groundwork/metrics.py:8:8
+2026-12-26T03:37:37.8508417Z    |
+2026-12-26T03:37:37.8509051Z  6 | when no evidence is expected) so averages never count them as zero.
+2026-12-26T03:37:37.8509738Z  7 | """
+2026-12-26T03:37:37.8510054Z  8 | import os
+2026-12-26T03:37:37.8510394Z    |        ^^
+2026-12-26T03:37:37.8510765Z  9 | from math import log2
+2026-12-26T03:37:37.8511128Z 10 | from statistics import mean, median
+2026-12-26T03:37:37.8511403Z    |
+2026-12-26T03:37:37.8511607Z help: Remove unused import: `os`
+2026-12-26T03:37:37.8511908Z   |
+2026-12-26T03:37:37.8512133Z 7 | """
+2026-12-26T03:37:37.8512325Z   - import os
+2026-12-26T03:37:37.8512544Z 8 | from math import log2
+2026-12-26T03:37:37.8512785Z   |
+2026-12-26T03:37:37.8512894Z 
+2026-12-26T03:37:37.8513046Z E711 Comparison to `None` should be `cond is not None`
+2026-12-26T03:37:37.8513470Z   --> groundwork/metrics.py:72:41
+2026-12-26T03:37:37.8513934Z    |
+2026-12-26T03:37:37.8514311Z 71 | def average(values):
+2026-12-26T03:37:37.8515037Z 72 |     values = [v for v in values if v != None]
+2026-12-26T03:37:37.8515442Z    |                                         ^^^^
+2026-12-26T03:37:37.8515757Z 73 |     return mean(values) if values else None
+2026-12-26T03:37:37.8516041Z    |
+2026-12-26T03:37:37.8516252Z help: Replace with `cond is not None`
+2026-12-26T03:37:37.8516509Z    |
+2026-12-26T03:37:37.8516700Z 71 | def average(values):
+2026-12-26T03:37:37.8516965Z    -     values = [v for v in values if v != None]
+2026-12-26T03:37:37.8517301Z 72 +     values = [v for v in values if v is not None]
+2026-12-26T03:37:37.8518330Z 73 |     return mean(values) if values else None
+2026-12-26T03:37:37.8518712Z    |
+2026-12-26T03:37:37.8518977Z note: This is an unsafe fix and may change runtime behavior
+2026-12-26T03:37:37.8519236Z 
+2026-12-26T03:37:37.8519328Z Found 2 errors.
+2026-12-26T03:37:37.8519673Z [*] 1 fixable with `--fix` (1 unsafe fix available with `--fix --unsafe-fixes`).
+2026-12-26T03:37:37.8537549Z ##[error]Process completed with exit code 1.
+2026-12-26T03:37:37.8690575Z Post job cleanup.
+2026-12-26T03:37:37.9588023Z [command]/usr/bin/git version
+2026-12-26T03:37:37.9633934Z git version 2.56.1
+2026-12-26T03:37:37.9678257Z Temporarily overriding HOME='/home/runner/work/_temp/07a5a987-7501-408c-9214-4b3df6f181c2' before making global git config changes
+2026-12-26T03:37:37.9679734Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-26T03:37:37.9683459Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/groundwork/groundwork
+2026-12-26T03:37:37.9725729Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-26T03:37:37.9764532Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-26T03:37:38.0110465Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-26T03:37:38.0148874Z http.https://github.com/.extraheader
+2026-12-26T03:37:38.0167314Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-26T03:37:38.0197631Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-26T03:37:38.0567063Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-26T03:37:38.0612878Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-26T03:37:38.1203262Z Cleaning up orphan processes
+2026-12-26T03:37:38.1612323Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, astral-sh/setup-uv@v6. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
