@@ -52,9 +52,17 @@ class World:
     merged: bool = False
     writes: list[httpx.Request] = field(default_factory=list)  # live write requests that reached "GitHub"
     write_hook: object = None  # optional fn(request) -> Response | None, to fail or delay a write
+    remember_writes: bool = False  # posted comments and reviews show up in later reads, as on GitHub
+    bot: str = "shipyard-test[bot]"
+    ci_workflow: str | None = "on: [pull_request]\njobs: {}\n"  # .github/workflows/ci.yml; None: no workflows
 
     def __post_init__(self):
         gh = self.gh
+        gh.get(repo_path("/actions/workflows")).mock(side_effect=lambda request: httpx.Response(200, json={
+            "workflows": [] if self.ci_workflow is None else
+            [{"id": 1, "name": "CI", "path": ".github/workflows/ci.yml", "state": "active"}]}))
+        gh.get(repo_path("/contents/.github/workflows/ci.yml")).mock(side_effect=lambda request: httpx.Response(
+            200, text=self.ci_workflow) if self.ci_workflow is not None else httpx.Response(404, json={}))
         gh.get(repo_path("/pulls/9"), headers={"Accept": "application/vnd.github.diff"}).mock(
             side_effect=lambda request: httpx.Response(200, text="diff --git a/app/fees.py b/app/fees.py\n"))
         gh.get(repo_path("/pulls/9")).mock(side_effect=lambda request: httpx.Response(
@@ -85,10 +93,26 @@ class World:
         if self.write_hook is not None and (response := self.write_hook(request)) is not None:
             return response
         self.writes.append(request)
+        if self.remember_writes:
+            self._remember(request)
         if request.url.path.endswith("/merge"):
             self.merged = True
             return httpx.Response(200, json={"merged": True, "sha": json.loads(request.content)["sha"]})
         return httpx.Response(201 if request.method == "POST" else 200, json={"id": len(self.writes)})
+
+    def _remember(self, request):
+        body = json.loads(request.content) if request.content else {}
+        path = request.url.path
+        if path.endswith("/issues/9/comments"):
+            self.comments.append({"id": 1000 + len(self.writes), "user": {"login": self.bot}, "body": body["body"]})
+        elif "/issues/comments/" in path:
+            comment_id = int(path.rsplit("/", 1)[1])
+            for c in self.comments:
+                if c["id"] == comment_id:
+                    c["body"] = body["body"]
+        elif path.endswith("/pulls/9/reviews"):
+            self.reviews.append({"user": {"login": self.bot}, "commit_id": body["commit_id"], "body": body["body"],
+                                 "state": body["event"]})
 
     def _reviews(self, request):
         if self.reviews_fail:
@@ -156,15 +180,11 @@ class Harness:
     def send(self, event_name: str, payload: dict, delivery_id: str | None = None, fresh: bool = False):
         self.n += 1
         delivery_id = delivery_id or f"d{self.n}"
-        # handle_event() is dry-run only; a live executor runs after it, as live event handling will.
         live = self.executor is not None and self.executor.mode == "live"
         result = handle_event(event_name, payload, delivery_id, settings=self.settings, reader=self.reader,
-                              supervisor=self.supervisor(fresh, executor=None) if live else self.supervisor(fresh))
+                              dry_run=not live, supervisor=self.supervisor(fresh))
         assert result.status == "processed", result.reason
-        outcome = result.context.outcome
-        if live:
-            outcome = outcome.model_copy(update={"executions": self.executor.run(9, delivery_id)})
-        return outcome
+        return result.context.outcome
 
     def opened(self, **kwargs):
         return self.send("pull_request", sample("pull_request.opened.json"), **kwargs)
@@ -673,7 +693,25 @@ def test_state_file_from_an_older_schema_is_refused(tmp_path):
     old.execute("CREATE TABLE triage (repo TEXT)")
     old.commit()
     old.close()
-    with pytest.raises(StateSchemaError, match="delete it, or pass another file with --db"):
+    with pytest.raises(StateSchemaError, match="pass another file with --db"):
         Store(tmp_path / "old.db")
     Store(tmp_path / "new.db").close()
     Store(tmp_path / "new.db").close()  # reopening the current schema works
+
+
+def test_a_v3_state_file_is_migrated_in_place(tmp_path):
+    """v4 only adds tables (webhook deliveries, re-runs): a v3 file, which may hold live state, is kept."""
+    path = tmp_path / "v3.db"
+    store = Store(path)
+    store.set_head(REPO, 9, OLD)
+    store.db.execute("DROP TABLE deliveries")
+    store.db.execute("DROP TABLE reruns")
+    store.db.execute("PRAGMA user_version = 3")
+    store.close()
+    store = Store(path)
+    try:
+        assert store.head(REPO, 9) == OLD
+        assert store.accept_delivery("d1", "pull_request", "opened", "t", None) == "new"
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 4
+    finally:
+        store.close()

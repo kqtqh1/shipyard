@@ -16,6 +16,16 @@ Human approval (`approve`): the approval must be pending; the PR head and CI are
 must equal what was queued; the policy is re-read from `main` and `decide()` must still say
 NEEDS_APPROVAL (or ALLOW). Only then is the merge sent, with the reviewed SHA.
 
+One review per commit, with its final verdict: `submit_review` waits while CI on the head is still
+pending (or has not started). A failure can still hand a `code_bug` to the reviewer, whose new
+revision replaces the proposal; the stored proposal is posted by the event that sees CI finish. A head
+with no runs (or only skipped ones) waits only while a workflow that has not run yet will run for it
+(shipyard/github/workflows.py: `pull_request` or `push` triggers): on a repository without such CI,
+the review is posted at once.
+
+Every re-run sent is recorded (`reruns`), so the run's next attempt settles it: passed (confirmed
+flaky) or failed again (never re-run a second time).
+
 Dry run: the writer logs each request (method, path, masked body) instead of sending it. Reads still
 happen, so a dry run shows what a live run would do.
 """
@@ -24,15 +34,16 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel
 
 from shipyard.config import Settings
-from shipyard.github.errors import GitHubError
+from shipyard.github.errors import GitHubError, GitHubRateLimited
 from shipyard.github.reader import GitHubReader
+from shipyard.github.workflows import pr_expects_ci
 from shipyard.github.writer import GitHubWriter, WriteRefused
 from shipyard.graph.store import Store
 from shipyard.graph.summary import SUMMARY_MARKER
@@ -59,7 +70,7 @@ INJECTION_LABEL = "prompt-injection-suspected"
 ORDER = {"add_labels": 0, "submit_review": 1, "post_comment": 2, "rerun_failed_jobs": 3,
          "update_summary_comment": 4, "merge": 5}
 
-Status = Literal["executed", "dry_run", "queued", "blocked", "skipped", "failed", "in_doubt", "refused"]
+Status = Literal["executed", "dry_run", "queued", "blocked", "skipped", "deferred", "failed", "in_doubt", "refused"]
 
 
 class ExecutionRecord(BaseModel):
@@ -90,6 +101,17 @@ class Snapshot:
     policy: PolicyFile | None
     policy_problem: str | None
     secrets: set[str]
+    ran_workflows: dict[int, set[str]] = field(default_factory=dict)  # workflow ID -> events of its runs on the head
+    ci_expected: bool | None = None  # computed on first use (only a review on a head with no runs needs it)
+
+
+def ran_events(raw_runs: list[dict[str, Any]], head_sha: str) -> dict[int, set[str]]:
+    """Workflow ID -> the events its runs on `head_sha` were started by ("*" when GitHub didn't say)."""
+    ran: dict[int, set[str]] = {}
+    for r in raw_runs:
+        if r.get("head_sha", head_sha) == head_sha and r.get("workflow_id") is not None:
+            ran.setdefault(r["workflow_id"], set()).add(r.get("event") or "*")
+    return ran
 
 
 class Executor:
@@ -117,7 +139,8 @@ class Executor:
                             stored_triage=self.store.triage_for(self.repo, pr.number, pr.head_sha),
                             known_labels=labels.names, labels_problem=labels.problem, failed_jobs=failed_jobs)
         secrets = secret_values_in([pr.diff, pr.body, *(f.patch for f in pr.files), *(c.message for c in pr.commits)])
-        return Snapshot(pr=pr, facts=facts, policy=loaded.policy, policy_problem=loaded.problem, secrets=secrets)
+        return Snapshot(pr=pr, facts=facts, policy=loaded.policy, policy_problem=loaded.problem, secrets=secrets,
+                        ran_workflows=ran_events(raw_runs, pr.head_sha))
 
     # -- the event path ------------------------------------------------------------------------------
 
@@ -163,7 +186,27 @@ class Executor:
         decision = self._decide(snap, request, p["key"], delivery_id)
         if not decision.allowed:  # only merges can need approval; anything else not allowed is blocked
             return self._record(p["key"], request.action, decision, "blocked", "; ".join(decision.reasons))
+        if request.action == "submit_review" and self._ci_unfinished(snap):
+            return self._record(p["key"], request.action, decision, "deferred",
+                                f"CI on {snap.facts.head_sha[:7]} is {snap.facts.ci_state}: the review is posted once "
+                                "CI finishes, so it carries the final verdict")
         return self._execute(snap, request, decision, p["key"], p["payload"])
+
+    def _ci_unfinished(self, snap: Snapshot) -> bool:
+        """CI on the head is running, or a workflow that triggers for this head has not started yet
+        (whatever the runs so far say: another workflow, or the same one on another event, may follow)."""
+        if snap.facts.ci_state == "pending":
+            return True
+        if snap.ci_expected is None:
+            pr = snap.pr
+            complete = pr.changed_files is None or len(pr.files) >= pr.changed_files
+            own_branch = pr.head_repo is None or pr.head_repo.lower() == self.repo.lower()
+            snap.ci_expected = pr_expects_ci(self.reader, head_sha=pr.head_sha, base_ref=pr.base_ref,
+                                             files=[f.filename for f in pr.files] if complete else None,
+                                             head_ref=pr.head_ref if own_branch else None,
+                                             ran=snap.ran_workflows,
+                                             head_message=pr.commits[-1].message if pr.commits else "")
+        return snap.ci_expected
 
     def _labels(self, snap: Snapshot, labels: list[str], why: str, delivery_id: str | None) -> ExecutionRecord:
         key = f"{self.repo}#{snap.facts.pr}@{snap.facts.head_sha}:policy-labels:{','.join(sorted(labels))}"
@@ -300,16 +343,38 @@ class Executor:
         except (UnsafeOutput, WriteRefused) as exc:
             finish("failed", error=str(exc))
             return record("refused", str(exc))
-        except GitHubError as exc:  # GitHub answered with an error: nothing was written
-            finish("failed", error=str(exc))
+        except GitHubRateLimited as exc:  # refused before anything happened; doesn't count as an attempt
+            finish("failed", error=str(exc), uncount=True)
+            return record("failed", str(exc))
+        except GitHubError as exc:
+            if exc.status is not None and exc.status >= 500:
+                # A 502/504 can come after GitHub applied the write: like a timeout, the claim stays
+                # `started` and GitHub is checked before anything is sent again.
+                if request.action == "rerun_failed_jobs":
+                    self._record_rerun(snap, int(request.run_id))
+                return record("in_doubt", f"{exc}: GitHub may have applied it; checked before any resend")
+            finish("failed", error=str(exc))  # 4xx: GitHub refused it, nothing was written
             return record("failed", str(exc))
         except httpx.HTTPError as exc:  # timeout or connection error: it may or may not have happened
+            if request.action == "rerun_failed_jobs":
+                self._record_rerun(snap, int(request.run_id))  # if it did start, its outcome is still reported
             return record("in_doubt", f"{type(exc).__name__}: will be checked against GitHub before a retry")
         finish("succeeded", response=response)
         if len(self.writer.requests) == before:  # e.g. the summary comment already had this text
             return record("skipped", "nothing to send: GitHub already shows this")
+        if request.action == "rerun_failed_jobs":
+            self._record_rerun(snap, int(request.run_id))
         who = f" (approved by {human})" if human else ""
         return record("dry_run" if self.mode == "dry_run" else "executed", f"{decision.rule_id}{who}")
+
+    def _record_rerun(self, snap: Snapshot, run_id: int) -> None:
+        facts = snap.facts
+        run = facts.runs.get(run_id)
+        triage = [t for t in self.store.triage_for(self.repo, facts.pr, facts.head_sha) if t["run_id"] == run_id]
+        self.store.record_rerun(self.repo, run_id, self.mode, pr=facts.pr, sha=facts.head_sha,
+                                from_attempt=run.attempt if run else 1, workflow=run.workflow if run else None,
+                                jobs=[t["failing_job"] for t in triage],
+                                suggested_fix=next((t["suggested_fix"] for t in triage if t.get("suggested_fix")), None))
 
     def _send(self, snap: Snapshot, request: ActionRequest, payload: dict[str, Any]) -> dict:
         pr, secrets = snap.facts.pr, snap.secrets

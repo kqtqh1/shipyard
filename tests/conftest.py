@@ -131,3 +131,4 @@ def mock_pr(gh, number: int = 3, sha: str = SHA, files: list[dict] | None = None
     gh.get(repo_path("/contents/.shipyard/labels.yml"), params={"ref": "main"}).respond(
         200, text=(KIT / "templates" / "labels.yml").read_text()
     )
+    gh.get(repo_path("/actions/workflows")).respond(200, json={"workflows": []})  # no CI workflows configured

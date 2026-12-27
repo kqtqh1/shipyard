@@ -145,6 +145,10 @@ class GitHubReader:
     def list_pull_commits(self, number: int) -> list[dict]:
         return self._paginate(f"/pulls/{number}/commits")
 
+    def get_commit(self, sha: str) -> dict:
+        """One commit with its changed files (GitHub lists at most 300 here)."""
+        return self._json(f"/commits/{sha}")
+
     def list_pull_reviews(self, number: int) -> list[dict]:
         return self._paginate(f"/pulls/{number}/reviews")
 
@@ -162,6 +166,10 @@ class GitHubReader:
         return [p for p in self._paginate("/pulls", params={"state": "open"}) if p["head"]["sha"] == sha]
 
     # -- GitHub Actions -----------------------------------------------------------------------
+
+    def list_workflows(self) -> list[dict]:
+        """The repository's workflows (id, name, path, state)."""
+        return self._paginate("/actions/workflows", key="workflows")
 
     def list_workflow_runs(self, head_sha: str) -> list[dict]:
         return self._paginate("/actions/runs", params={"head_sha": head_sha}, key="workflow_runs")

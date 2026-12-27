@@ -29,6 +29,7 @@ class Settings(BaseModel):
     target_repo: str
     installation_id: int | None = None
     app_slug: str | None = None
+    webhook_secret: SecretStr | None = None  # GITHUB_WEBHOOK_SECRET: required by `shipyard serve`
     api_url: str = "https://api.github.com"
     default_branch: str = "main"
     log_level: str = "INFO"
@@ -66,6 +67,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             target_repo=env["SHIPYARD_TARGET_REPO"],
             installation_id=int(installation) if installation else None,
             app_slug=env.get("GITHUB_APP_SLUG") or None,
+            webhook_secret=SecretStr(env["GITHUB_WEBHOOK_SECRET"]) if env.get("GITHUB_WEBHOOK_SECRET") else None,
             api_url=env.get("GITHUB_API_URL", "https://api.github.com").rstrip("/"),
             default_branch=env.get("SHIPYARD_DEFAULT_BRANCH", "main"),
             log_level=env.get("SHIPYARD_LOG_LEVEL", "INFO"),
@@ -73,9 +75,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     except ValueError as exc:  # pydantic ValidationError and int() both subclass ValueError
         raise ConfigError(str(exc)) from None
     SecretMaskingFilter.register(settings.private_key.get_secret_value())
+    if settings.webhook_secret is not None:
+        SecretMaskingFilter.register(settings.webhook_secret.get_secret_value())
     # LLM provider keys (read by LiteLLM from the environment) must never reach a log line either.
     for name, value in env.items():
-        if name.endswith(("_API_KEY", "_TOKEN")):
+        if name.endswith(("_API_KEY", "_TOKEN", "_SECRET")):
             SecretMaskingFilter.register(value)
     return settings
 

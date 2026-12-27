@@ -6,12 +6,12 @@ done later by `handle_event`, which has a GitHub client.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from shipyard.events.models import NormalizedEvent, PullRequestEvent, WorkflowRunEvent
+from shipyard.events.recorder import load_recording
 
 PR_ACTIONS = {"opened", "synchronize", "reopened", "ready_for_review"}
 RUN_ACTIONS = {"completed"}
@@ -22,22 +22,10 @@ class Ignored:
     reason: str
 
 
-def infer_event_name(payload: dict[str, Any]) -> str | None:
-    """Event name for a recorded payload saved without its X-GitHub-Event header."""
-    if "workflow_run" in payload:
-        return "workflow_run"
-    if "pull_request" in payload:
-        return "pull_request"
-    return None
-
-
 def load_event_file(path: Path) -> tuple[str, dict[str, Any]]:
-    """Read a recorded payload (or a kit sample) and return (event_name, payload)."""
-    payload = json.loads(Path(path).read_text())
-    event_name = infer_event_name(payload)
-    if event_name is None:
-        raise ValueError(f"{path}: not a pull_request or workflow_run payload")
-    return event_name, payload
+    """Read a recording (see recorder.py) or a bare payload such as a kit sample: (event_name, payload)."""
+    recording = load_recording(path)
+    return recording.event, recording.payload
 
 
 def normalize(
@@ -56,19 +44,19 @@ def normalize(
     return Ignored(f"unsupported event type {event_name!r}")
 
 
-def _common_ignore(repo: str, sender: str, target_repo: str, bot_login: str | None) -> Ignored | None:
+def _common_ignore(repo: str, target_repo: str) -> Ignored | None:
     if repo.lower() != target_repo.lower():
         return Ignored(f"repository {repo} is not the configured target")
-    if bot_login and sender.lower() == bot_login.lower():
-        return Ignored("event caused by Shipyard itself")
     return None
 
 
 def _normalize_pull_request(
     event: PullRequestEvent, delivery_id: str, target_repo: str, bot_login: str | None
 ) -> NormalizedEvent | Ignored:
-    if ignored := _common_ignore(event.repository.full_name, event.sender.login, target_repo, bot_login):
+    if ignored := _common_ignore(event.repository.full_name, target_repo):
         return ignored
+    if bot_login and event.sender.login.lower() == bot_login.lower():
+        return Ignored("event caused by Shipyard itself")
     if event.action not in PR_ACTIONS:
         return Ignored(f"pull_request action {event.action!r} is not handled")
     pr = event.pull_request
@@ -93,7 +81,11 @@ def _normalize_pull_request(
 def _normalize_workflow_run(
     event: WorkflowRunEvent, delivery_id: str, target_repo: str, bot_login: str | None
 ) -> NormalizedEvent | Ignored:
-    if ignored := _common_ignore(event.repository.full_name, event.sender.login, target_repo, bot_login):
+    # Not filtered by sender: when Shipyard re-runs a flaky job, the run's completion is sent by
+    # Shipyard's bot, and it carries the re-run's outcome. It can't loop: a run is re-run at most once
+    # (RERUN-LIMIT), and Shipyard's other writes (comments, labels, reviews, merges) don't start a
+    # workflow_run on the PR's head.
+    if ignored := _common_ignore(event.repository.full_name, target_repo):
         return ignored
     if event.action not in RUN_ACTIONS:
         return Ignored(f"workflow_run action {event.action!r} is not handled")

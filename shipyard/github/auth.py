@@ -87,6 +87,10 @@ class GitHubAppAuth:
             raise error_from_response(response)
         return response
 
+    def app_get(self, path: str) -> dict:
+        """GET an App-level endpoint (/app, /app/hook/config, ...) with the App JWT. Read-only."""
+        return self._app_request("GET", path).json()
+
     def installation_id(self) -> int:
         """Configured ID, or the App's installation on the target repo."""
         if self._installation_id is None:

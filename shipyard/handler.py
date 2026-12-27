@@ -1,10 +1,10 @@
-"""`handle_event()`: the single entry point shared by the CLI, replay and the webhook server (later).
+"""`handle_event()`: the single entry point shared by the CLI, replay and the webhook server.
 
 It normalizes the event and gathers everything later steps decide on, using read-only GitHub calls
 only: the PR snapshot, CI runs for the head SHA (failed jobs, first failed step, job log) and the
 policy and labels from the default branch. When a supervisor is passed in, it gets that context and
 decides which agents run (see shipyard/graph/). Agents only return proposed actions. Nothing here
-writes to GitHub.
+writes to GitHub: only the supervisor's executor does, and only when it was built live.
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ class PRSnapshot(BaseModel):
     base_ref: str
     head_ref: str
     head_sha: str
+    head_repo: str | None = None  # owner/name the head branch lives in (a fork's, for fork PRs)
     additions: int
     deletions: int
     changed_files: int | None = None  # GitHub's count, to tell whether `files` is complete
@@ -117,9 +118,6 @@ def handle_event(
     dry_run: bool = True,
     supervisor: Callable[[EventContext], Any] | None = None,
 ) -> HandleResult:
-    if not dry_run:
-        raise ValueError("live mode is not available yet: Shipyard only runs with dry_run=True")
-
     normalized = normalize(
         event_name, payload, delivery_id, target_repo=settings.target_repo, bot_login=settings.bot_login
     )
@@ -167,7 +165,7 @@ def handle_event(
     )
     if supervisor is not None:
         context.outcome = supervisor(context)
-    log.info("dry-run: gathered context for PR #%s @ %s; no GitHub writes", pr.number, normalized.head_sha[:7])
+    log.info("%s: processed PR #%s @ %s", "dry-run" if dry_run else "live", pr.number, normalized.head_sha[:7])
     return HandleResult(status="processed", delivery_id=delivery_id, context=context)
 
 
@@ -194,6 +192,7 @@ def fetch_pr_snapshot(reader: GitHubReader, number: int) -> PRSnapshot:
         base_ref=pull["base"]["ref"],
         head_ref=pull["head"]["ref"],
         head_sha=pull["head"]["sha"],
+        head_repo=(pull["head"].get("repo") or {}).get("full_name"),
         additions=pull.get("additions", 0),
         deletions=pull.get("deletions", 0),
         changed_files=pull.get("changed_files"),

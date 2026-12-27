@@ -43,6 +43,22 @@ def _review_line(review: dict[str, Any] | None) -> str:
     return f"**{result['verdict']}**{rev}: {found}{extra}"
 
 
+def _rerun_line(r: dict[str, Any]) -> str:
+    fix = f" Fix the test for good: {neutralize(r['suggested_fix'], 200)}" if r.get("suggested_fix") else ""
+    match r["outcome"]:
+        case "passed":
+            return f"**confirmed flaky**: passed on attempt {r['outcome_attempt']} after one re-run.{fix}"
+        case "failed_again":
+            return (f"**failed again** on attempt {r['outcome_attempt']}: not a one-off failure. Shipyard does not "
+                    "re-run it again.")
+        case "inconclusive":
+            return (f"attempt {r['outcome_attempt']} ended `{r['outcome_conclusion']}`: inconclusive. Shipyard does "
+                    "not re-run it again.")
+        case "not_sent":
+            return "dry run: one re-run of the failed jobs would be requested."
+    return f"re-run requested (from attempt {r['from_attempt']}); waiting for it to finish."
+
+
 def render_summary(
     *,
     pr: int,
@@ -56,17 +72,22 @@ def render_summary(
     stale_notes: list[str],
     policy_problem: str | None,
     merge_decision: dict[str, Any] | None = None,
+    reruns: list[dict[str, Any]] | None = None,
 ) -> str:
     """`merge` is {"proposed": bool, "waiting_for": [...], "blocked_because": [...]}.
 
     `merge_decision` is the policy engine's decision for merging the head ({outcome, rule_id, reasons,
-    labels}), or None when it was not evaluated."""
+    labels}), or None when it was not evaluated. `reruns` are the re-runs Shipyard requested for the head
+    (store.reruns_for), each with its outcome once the next attempt finished."""
+    reruns = reruns or []
     lines = [SUMMARY_MARKER, f"### Shipyard: PR #{pr} at `{head_sha[:12]}`", "", "| | |", "|---|---|",
              f"| CI | {_ci_line(ci)} |"]
     for t in triage:
         acted = "" if t["acted"] else ", not acted on"
         lines.append(f"| CI triage: `{neutralize(t['failing_job'], 60)}` | **{t['category']}** "
                      f"({t['confidence']:.2f}{acted}): {neutralize(t['root_cause'], 200)} |")
+    lines += [f"| Flaky re-run: `{neutralize(r['workflow'] or f'run {r["run_id"]}', 60)}` | {_rerun_line(r)} |"
+              for r in reruns]
     lines.append(f"| Review | {_review_line(review)} |")
     if injection_suspected:
         lines.append(f"| Prompt injection | **suspected** in {', '.join(neutralize(w, 40) for w in injection_where)} |")
@@ -93,7 +114,7 @@ def render_summary(
         if merge_decision["labels"]:
             policy_line += "; labels " + ", ".join(f"`{label}`" for label in merge_decision["labels"])
     lines.append(f"| Policy | {policy_line} |")
-    todo = human_todo(ci, triage, review, injection_suspected, merge, merge_decision)
+    todo = human_todo(ci, triage, review, injection_suspected, merge, merge_decision, reruns)
     lines += ["", f"**What a human needs to do:** {' '.join(todo)}"]
     if stale_notes:
         lines += ["", *[f"_{note}_" for note in stale_notes]]
@@ -102,8 +123,9 @@ def render_summary(
 
 def human_todo(ci: CIStatus, triage: list[dict[str, Any]], review: dict[str, Any] | None,
                injection_suspected: bool, merge: dict[str, Any],
-               merge_decision: dict[str, Any] | None = None) -> list[str]:
+               merge_decision: dict[str, Any] | None = None, reruns: list[dict[str, Any]] | None = None) -> list[str]:
     todo: list[str] = []
+    outcomes = {r["outcome"] for r in reruns or []}
     fixes: list[str] = []  # combined into one "Fix ..., then push." sentence
     if injection_suspected:
         todo.append("Check the text flagged as prompt injection; Shipyard will not merge this PR.")
@@ -115,8 +137,12 @@ def human_todo(ci: CIStatus, triage: list[dict[str, Any]], review: dict[str, Any
             todo.append("Triage the CI failure by hand (`needs-human-triage`).")
         if categories - {"flaky_test"}:
             fixes.append(f"the CI failure ({', '.join(sorted(categories - {'flaky_test'}))})")
-        if "flaky_test" in categories:
+        if "flaky_test" in categories and not outcomes:
             todo.append("A re-run of the flaky job is proposed; fix the flaky test as well.")
+    if "failed_again" in outcomes or "inconclusive" in outcomes:
+        todo.append("The re-run did not pass: investigate the failure by hand; Shipyard will not re-run it again.")
+    if "passed" in outcomes:
+        fixes.append("the flaky test (it passed only on a re-run)")
     if review is not None:
         if review["result"]["verdict"] == "request_changes":
             fixes.append("the blocking review findings")

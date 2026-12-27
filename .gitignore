@@ -16,8 +16,14 @@ __pycache__/
 build/
 dist/
 
-# Local state (SQLite audit log, added later)
+# Local state: SQLite state files and their locks, raw webhook bodies (data/raw_events/) and the
+# structured result of every delivery (data/outputs/). All private.
+data/
 *.db
+*.db-wal
+*.db-shm
+*.db.lock
 *.sqlite3
 
-# events/recorded/ is committed on purpose (needed for replay and Assignment 4); check it holds no tokens.
+# events/recorded/ is committed on purpose (needed for replay and Assignment 4). Recordings are
+# sanitized when written; check them with `shipyard check-fixtures` (tests do too) before pushing.

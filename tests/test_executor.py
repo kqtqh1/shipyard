@@ -389,10 +389,11 @@ def test_a_timed_out_review_is_found_on_github_and_not_posted_twice(make):
         raise httpx.ReadTimeout("timed out", request=request)
 
     make.world.write_hook = lost_answer
+    make.world.ci(OLD, "success")  # finished CI: the review is not held back
     first = h.opened()
     assert [e.status for e in executions(first, "submit_review")] == ["in_doubt"]
     make.world.write_hook = None
-    second = h.ci(OLD, None)  # any later event drains the head's proposals again
+    second = h.ci(OLD, "success")  # any later event drains the head's proposals again
     assert [e.status for e in executions(second, "submit_review")] == ["skipped"]
     assert not [r for r in make.world.writes if r.url.path.endswith("/reviews")]
 
@@ -419,6 +420,7 @@ def test_r2_secret_is_masked_in_every_write(make):
     finding = {**BUG, "file": "app/partner.py", "line": 2, "code": f'API_KEY = "{FAKE_KEY}"', "severity": "critical",
                "category": "security", "title": "hardcoded key", "explanation": f"{FAKE_KEY} is committed"}
     h.review_llm.responses = [review_submit([finding])]
+    make.world.ci(OLD, "success")
     h.opened()
     assert make.world.writes
     for request in make.world.writes:
@@ -545,3 +547,41 @@ def test_executions_keep_the_request_for_the_audit_trail(make):
     h.ci(OLD, "success")
     (merge,) = [e for e in h.store.executions(REPO, 9, "dry_run") if e["action"] == "merge"]
     assert merge["state"] == "succeeded" and merge["request"]["json"] == {"sha": OLD, "merge_method": "squash"}
+
+
+# --- one review per commit: wait for CI only when CI will run ----------------------------------
+
+def test_review_waits_for_ci_that_has_not_started_yet(make):
+    h = make()
+    h.review_llm.responses = [review_submit()]
+    (review,) = executions(h.opened(), "submit_review")
+    assert review.status == "deferred" and requests_of(h, "submit_review") == []
+    h.ci(OLD, "success")
+    assert len(requests_of(h, "submit_review")) == 1
+
+
+@pytest.mark.parametrize("workflow", [None, "on:\n  push:\n    branches: [main]\njobs: {}\n",
+                                      "on:\n  pull_request:\n    paths: ['src/**']\njobs: {}\n"])
+def test_review_is_posted_at_once_when_no_workflow_runs_for_the_pr(make, workflow):
+    make.world.ci_workflow = workflow  # no workflows; push only; a paths filter this PR doesn't match
+    h = make()
+    h.review_llm.responses = [review_submit()]
+    (review,) = executions(h.opened(), "submit_review")
+    assert review.status == "dry_run" and len(requests_of(h, "submit_review")) == 1
+
+
+def test_review_is_posted_when_the_only_ci_run_was_skipped(make):
+    h = make()
+    h.review_llm.responses = [review_submit()]
+    h.world.ci(OLD, "skipped")  # the PR workflow ran for this head and skipped every job: CI state "none"
+    (review,) = executions(h.opened(), "submit_review")
+    assert review.status == "dry_run" and len(requests_of(h, "submit_review")) == 1
+
+
+def test_review_waits_for_a_workflow_that_has_not_started_even_when_another_passed(make):
+    make.world.ci_workflow = "on: [pull_request]\njobs: {}\n"  # workflow 1
+    h = make()
+    h.review_llm.responses = [review_submit()]
+    h.world.ci(OLD, "success", run_id=200, workflow="Docs", workflow_id=2)  # another workflow already passed
+    (review,) = executions(h.opened(), "submit_review")
+    assert review.status == "deferred" and requests_of(h, "submit_review") == []

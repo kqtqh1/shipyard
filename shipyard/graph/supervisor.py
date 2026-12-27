@@ -52,6 +52,9 @@ from shipyard.security.secrets import secret_values_in
 
 log = logging.getLogger(__name__)
 
+RERUN_NOTES = {"passed": "passed, so the failure was flaky",
+               "failed_again": "failed again; it is not re-run a second time",
+               "inconclusive": "inconclusive (cancelled or skipped); it is not re-run a second time"}
 MAX_REVIEW_REVISIONS = 3  # per SHA: the first review, one handoff re-review, one retry after a model failure
 FAILED_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 
@@ -194,6 +197,9 @@ def build_supervisor(deps: SupervisorDeps):
                              + ", ".join(f"{n} {kind}" for kind, n in invalidated.items()))
             for run in ctx.ci_runs:
                 store.record_ci_run(repo, pr.number, run.head_sha or event.head_sha, run)
+            for rerun in store.update_rerun_outcomes(repo, pr.head_sha):
+                notes.append(f"re-run of run {rerun['run_id']} finished on attempt {rerun['outcome_attempt']}: "
+                             + RERUN_NOTES[rerun["outcome"]])
             latest = {(w.run_id, w.attempt) for w in ci_status(pr.head_sha, store.ci_runs(repo, pr.head_sha)).workflows}
             if superseded := store.supersede_triage(repo, pr.number, pr.head_sha, latest):
                 notes.append(f"{superseded} triage result(s) of replaced CI attempts no longer apply")
@@ -321,7 +327,8 @@ def build_supervisor(deps: SupervisorDeps):
             triage=store.triage_for(repo, pr.number, head), review=stored_review,
             injection_suspected=injection.suspected, injection_where=sorted({h.where for h in injection.hits}),
             merge=merge, stale_notes=stale_notes, policy_problem=problem,
-            merge_decision=state.get("merge_decision") if head == pr.head_sha else None)
+            merge_decision=state.get("merge_decision") if head == pr.head_sha else None,
+            reruns=store.reruns_for(repo, pr.number, head))
         body = mask_strings(body, state["secrets"])
         proposals = list(state["proposals"])
         if not state["duplicate"]:
@@ -339,8 +346,9 @@ def build_supervisor(deps: SupervisorDeps):
     def execute(state: SupervisorState) -> SupervisorState:
         """The executor decides again on fresh GitHub facts and acts (or, in dry run, logs the requests)."""
         started = time.monotonic()
-        if state["ctx"].dry_run and deps.executor.mode != "dry_run":
-            raise ValueError("a dry-run event must not reach a live executor: build it with dry_run=True")
+        if state["ctx"].dry_run != (deps.executor.mode == "dry_run"):
+            raise ValueError(f"a {'dry-run' if state['ctx'].dry_run else 'live'} event must not reach a "
+                             f"{deps.executor.mode} executor: build both in the same mode")
         records = deps.executor.run(state["ctx"].pr.number, state["delivery_id"])
         return {"executions": records, "route": [*state["route"], "execute"],
                 "trace": [*state["trace"], _trace("execute", started)]}

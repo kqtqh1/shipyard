@@ -9,6 +9,12 @@ live run think something was already done.
 
 Staleness: when the live PR head is X, every current row of that PR for another SHA (triage, review,
 proposals, pending approvals) is marked `stale`. Results of a new SHA never mix with an old one.
+
+`deliveries` is the webhook's dedupe log (one row per accepted `X-GitHub-Delivery`, including ignored
+ones; a `ping` is answered without a row), and `reruns` follows each re-run Shipyard requested until its new attempt finishes.
+
+A dry run and a live run never share a file (see shipyard/runtime.py): reviews and proposals are not
+split by mode, so a dry run with `--fresh` must not touch the live state.
 """
 
 from __future__ import annotations
@@ -23,7 +29,8 @@ from typing import Any, Iterator
 from shipyard.redact import mask_secrets, mask_strings
 
 REVIVABLE = {"proposed", "stale", "withdrawn"}  # proposal states a newer event may bring back
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+MIGRATABLE = {3}  # v3 -> v4 only adds tables
 
 
 class StateSchemaError(RuntimeError):
@@ -81,6 +88,16 @@ CREATE TABLE IF NOT EXISTS executions (
     updated_at TEXT NOT NULL,
     UNIQUE (key, mode)
 );
+CREATE TABLE IF NOT EXISTS deliveries (
+    delivery_id TEXT PRIMARY KEY, event TEXT NOT NULL, action TEXT, received_at TEXT NOT NULL, raw_path TEXT,
+    status TEXT NOT NULL, detail TEXT, attempts INTEGER NOT NULL DEFAULT 0, pr INTEGER, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reruns (
+    repo TEXT NOT NULL, run_id INTEGER NOT NULL, mode TEXT NOT NULL, pr INTEGER NOT NULL, head_sha TEXT NOT NULL,
+    workflow TEXT, from_attempt INTEGER NOT NULL, jobs TEXT NOT NULL, suggested_fix TEXT, requested_at TEXT NOT NULL,
+    outcome TEXT NOT NULL, outcome_attempt INTEGER, outcome_conclusion TEXT, updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, run_id, mode)
+);
 CREATE TABLE IF NOT EXISTS agent_runs (
     id INTEGER PRIMARY KEY, delivery_id TEXT NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL,
     head_sha TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL, prompt_tokens INTEGER,
@@ -100,19 +117,26 @@ def dump(data: Any, secrets: set[str] | frozenset[str] = frozenset()) -> str:
 
 
 class Store:
-    def __init__(self, path: str | Path = ":memory:"):
+    def __init__(self, path: str | Path = ":memory:", *, any_thread: bool = False):
+        """`any_thread`: the connection may be used from several threads, one at a time (the caller
+        serializes; the webhook app does with a lock)."""
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path), isolation_level=None)  # autocommit; transactions are explicit
+        # autocommit (transactions are explicit); the webhook server opens a second connection to the same
+        # file, so wait for a lock instead of failing at once.
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=30, check_same_thread=not any_thread)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
+        if str(path) != ":memory:":
+            self.db.execute("PRAGMA journal_mode = WAL")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         has_tables = self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table'").fetchone() is not None
-        if has_tables and version != SCHEMA_VERSION:
+        if has_tables and version != SCHEMA_VERSION and version not in MIGRATABLE:
             self.db.close()
             raise StateSchemaError(
-                f"{path} was created by an older Shipyard (state schema v{version}, now v{SCHEMA_VERSION}). It only "
-                "holds dry-run state: delete it, or pass another file with --db.")
+                f"{path} was written by another Shipyard version (state schema v{version}, now v{SCHEMA_VERSION}). "
+                "A dry-run state file can be deleted. A live one holds idempotency keys and approvals: keep it, "
+                "and pass another file with --db.")
         self.db.executescript(SCHEMA)
         self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -465,14 +489,15 @@ class Store:
             return "claimed"
 
     def finish_execution(self, key: str, mode: str, state: str, *, response: Any = None, error: str | None = None,
-                         request: dict[str, Any] | None = None) -> None:
+                         request: dict[str, Any] | None = None, uncount: bool = False) -> None:
         """`state` is "succeeded" or "failed" (GitHub answered with an error, so nothing was written).
-        `request` is the request as the writer built it (masked), for the audit trail."""
+        `request` is the request as the writer built it (masked), for the audit trail. `uncount`: the
+        attempt doesn't count towards `max_attempts` (a rate limit: GitHub refused before doing anything)."""
         self.db.execute("UPDATE executions SET state = ?, response = ?, error = ?, request = COALESCE(?, request), "
-                        "updated_at = ? WHERE key = ? AND mode = ?",
+                        "updated_at = ?, attempts = MAX(attempts - ?, 0) WHERE key = ? AND mode = ?",
                         (state, dump(response) if response is not None else None,
                          mask_secrets(error) if error else None, dump(request) if request is not None else None,
-                         datetime.now(UTC).isoformat(timespec="microseconds"), key, mode))  # orders last_execution
+                         datetime.now(UTC).isoformat(timespec="microseconds"), int(uncount), key, mode))
 
     def last_execution(self, repo: str, pr: int, action: str, mode: str) -> dict[str, Any] | None:
         row = self.db.execute("SELECT * FROM executions WHERE repo = ? AND pr = ? AND action = ? AND mode = ? "
@@ -489,6 +514,77 @@ class Store:
             sql, args = sql + " AND mode = ?", [*args, mode]
         rows = self.db.execute(sql + " ORDER BY id", args).fetchall()
         return [{**dict(r), "request": json.loads(r["request"]) if r["request"] else None} for r in rows]
+
+    # -- webhook deliveries -----------------------------------------------------------------------
+
+    def accept_delivery(self, delivery_id: str, event: str, action: str | None, received_at: str,
+                        raw_path: str | None) -> str:
+        """Dedupe on `X-GitHub-Delivery`. Returns "new", "retry" (an earlier attempt failed, so a
+        redelivery is processed again) or "duplicate" (seen, queued or in progress: skip it)."""
+        stamp = now()
+        with self.tx() as db:
+            row = db.execute("SELECT status FROM deliveries WHERE delivery_id = ?", (delivery_id,)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO deliveries (delivery_id, event, action, received_at, raw_path, status, "
+                           "updated_at) VALUES (?, ?, ?, ?, ?, 'received', ?)",
+                           (delivery_id, event, action, received_at, raw_path, stamp))
+                return "new"
+            if row["status"] != "failed":
+                return "duplicate"
+            db.execute("UPDATE deliveries SET status = 'received', detail = NULL, raw_path = ?, updated_at = ? "
+                       "WHERE delivery_id = ?", (raw_path, stamp, delivery_id))
+            return "retry"
+
+    def set_delivery(self, delivery_id: str, status: str, detail: str | None = None, *, pr: int | None = None) -> None:
+        """received -> processing -> done | ignored | failed."""
+        self.db.execute("UPDATE deliveries SET status = ?, detail = ?, pr = COALESCE(?, pr), updated_at = ?, "
+                        "attempts = attempts + (? = 'processing') WHERE delivery_id = ?",
+                        (status, mask_secrets(detail) if detail else None, pr, now(), status, delivery_id))
+
+    def delivery(self, delivery_id: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM deliveries WHERE delivery_id = ?", (delivery_id,)).fetchone()
+        return dict(row) if row else None
+
+    def unfinished_deliveries(self) -> list[dict[str, Any]]:
+        """Accepted but never finished (the server stopped or crashed): processed again at startup."""
+        rows = self.db.execute("SELECT * FROM deliveries WHERE status IN ('received', 'processing') "
+                               "ORDER BY received_at, delivery_id").fetchall()
+        return [dict(r) for r in rows]
+
+    # -- re-runs ----------------------------------------------------------------------------------
+
+    def record_rerun(self, repo: str, run_id: int, mode: str, *, pr: int, sha: str, from_attempt: int,
+                     workflow: str | None, jobs: list[str], suggested_fix: str | None) -> None:
+        """A re-run Shipyard requested. In a dry run nothing was sent, so there is no outcome to wait for."""
+        stamp = now()
+        self.db.execute(
+            "INSERT OR IGNORE INTO reruns (repo, run_id, mode, pr, head_sha, workflow, from_attempt, jobs, "
+            "suggested_fix, requested_at, outcome, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (repo, run_id, mode, pr, sha, workflow, from_attempt, dump(jobs), mask_secrets(suggested_fix or "") or None,
+             stamp, "pending" if mode == "live" else "not_sent", stamp))
+
+    def update_rerun_outcomes(self, repo: str, sha: str) -> list[dict[str, Any]]:
+        """Settle pending re-runs of `sha` whose newer attempt has finished. Returns the rows that changed."""
+        changed = []
+        for row in self.db.execute("SELECT * FROM reruns WHERE repo = ? AND head_sha = ? AND outcome = 'pending'",
+                                   (repo, sha)).fetchall():
+            later = self.db.execute(
+                "SELECT attempt, status, conclusion FROM ci_runs WHERE repo = ? AND run_id = ? AND attempt > ? "
+                "ORDER BY attempt DESC LIMIT 1", (repo, row["run_id"], row["from_attempt"])).fetchone()
+            if later is None or later["status"] != "completed":
+                continue
+            outcome = {"success": "passed", "failure": "failed_again", "timed_out": "failed_again",
+                       "startup_failure": "failed_again"}.get(later["conclusion"], "inconclusive")
+            self.db.execute("UPDATE reruns SET outcome = ?, outcome_attempt = ?, outcome_conclusion = ?, updated_at = ? "
+                            "WHERE repo = ? AND run_id = ? AND mode = ?",
+                            (outcome, later["attempt"], later["conclusion"], now(), repo, row["run_id"], row["mode"]))
+            changed.append({**dict(row), "outcome": outcome, "outcome_attempt": later["attempt"]})
+        return changed
+
+    def reruns_for(self, repo: str, pr: int, sha: str) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT * FROM reruns WHERE repo = ? AND pr = ? AND head_sha = ? ORDER BY run_id",
+                               (repo, pr, sha)).fetchall()
+        return [{**dict(r), "jobs": json.loads(r["jobs"])} for r in rows]
 
     # -- observability ----------------------------------------------------------------------------
 

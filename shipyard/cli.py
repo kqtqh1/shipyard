@@ -3,16 +3,19 @@
     shipyard run --pr 12 --dry-run              one pull_request event through handle_event() and the supervisor
     shipyard run --pr 12 --dry-run --json       ... and print everything as JSON (secrets masked)
     shipyard run --pr 12 --dry-run --fresh      ... re-running triage and review instead of using stored results
-    shipyard run --pr 12 --dry-run --no-triage  ... without the CI triage agent
-    shipyard run --pr 12 --dry-run --no-review  ... without the PR review agent
-    shipyard approvals [--pr 12]                merges waiting for a human (and decided ones)
-    shipyard approve 3 --by NAME --dry-run      approve queued merge #3: re-checks SHA, CI and policy first
+    shipyard run --pr 12 --live                 ... and send the allowed GitHub writes
+    shipyard replay events/recorded/<delivery_id>.json --dry-run    a recorded webhook delivery, same path
+    shipyard replay-dir events/recorded/ --dry-run                  every recording, oldest first
+    shipyard serve [--live]                     the webhook server (POST /webhooks/github)
+    shipyard approvals [--pr 12] [--live]       merges waiting for a human (and decided ones)
+    shipyard approve 3 --by NAME [--live]       approve queued merge #3: re-checks SHA, CI and policy first
     shipyard reject 3 --by NAME --reason TEXT   reject queued merge #3
+    shipyard check-app                          GitHub App permissions, events and webhook config
+    shipyard check-fixtures [DIR ...]           recordings safe to publish? (default events/recorded)
 
-Shared state lives in SQLite at $SHIPYARD_DB_PATH (default data/shipyard.db), or --db PATH.
-
-Shipyard currently runs in dry-run only: the executor logs each GitHub write request instead of
-sending it, and there is no flag that enables writes.
+Dry run is the default everywhere: the executor logs each GitHub write request instead of sending
+it. `--live` sends them; replay is dry-run only. Each mode keeps its own SQLite state
+(data/shipyard.db, data/shipyard-live.db; or --db PATH), see shipyard/runtime.py.
 """
 
 from __future__ import annotations
@@ -20,33 +23,43 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
 from shipyard.actions import Executor, build_executor
-from shipyard.agents.ci_triage import CITriageAgent, TriageDeps
-from shipyard.agents.pr_review import PRReviewAgent, ReviewDeps
-from shipyard.config import ConfigError, Settings, load_settings, setup_logging
+from shipyard.config import ConfigError, SecretMaskingFilter, Settings, load_settings, setup_logging
+from shipyard.events.recorder import EventRecorder, Recording, load_recording, recordings_in, scan_recordings
 from shipyard.github import GitHubAppAuth, GitHubError, GitHubReader
+from shipyard.github.app_check import AppCheck, check_app
 from shipyard.graph.store import StateSchemaError, Store
-from shipyard.graph.supervisor import Supervisor, SupervisorDeps, SupervisorResult
+from shipyard.graph.supervisor import Supervisor, SupervisorResult
 from shipyard.handler import HandleResult, handle_event
-from shipyard.llm import Completion, litellm_completion, load_models_config
-from shipyard.redact import mask_secrets, mask_strings
-from shipyard.security.secrets import secret_values_in
+from shipyard.llm import Completion, litellm_completion
+from shipyard.redact import mask_secrets
+from shipyard.runtime import (  # noqa: F401 - build_reader, output_secrets: part of the CLI's API
+    OUTPUTS_DIR,
+    RAW_DIR,
+    RECORDED_DIR,
+    Mode,
+    build_reader,
+    build_review,
+    build_supervisor,
+    build_triage,
+    db_path,
+    masked_result,
+    output_secrets,
+    require_live,
+    state_lock,
+    write_output,
+)
 
 log = logging.getLogger("shipyard.cli")
-DEFAULT_DB = "data/shipyard.db"
-
-
-def build_reader(settings: Settings, http: httpx.Client | None = None) -> GitHubReader:
-    http = http or httpx.Client(base_url=settings.api_url, timeout=30)
-    return GitHubReader(settings, GitHubAppAuth(settings, http=http), http=http)
+RUN_ERRORS = (GitHubError, ValidationError, httpx.HTTPError)
 
 
 def synthetic_pr_event(pull: dict, number: int) -> dict:
@@ -58,34 +71,6 @@ def synthetic_pr_event(pull: dict, number: int) -> dict:
         "repository": pull["base"]["repo"],
         "sender": pull["user"],
     }
-
-
-def build_triage(reader: GitHubReader, completion: Completion = litellm_completion) -> CITriageAgent:
-    config = load_models_config()
-    model = config.model_for("ci_triage")
-    return CITriageAgent(TriageDeps(completion=completion, model=model, limits=config.ci_triage, reader=reader,
-                                    model_params=config.params_for(model)))
-
-
-def build_review(reader: GitHubReader, completion: Completion = litellm_completion) -> PRReviewAgent:
-    config = load_models_config()
-    model = config.model_for("pr_review")
-    return PRReviewAgent(ReviewDeps(completion=completion, model=model, limits=config.pr_review, reader=reader,
-                                    model_params=config.params_for(model)))
-
-
-def build_supervisor(
-    settings: Settings,
-    reader: GitHubReader,
-    store: Store,
-    triage: CITriageAgent | None = None,
-    review: PRReviewAgent | None = None,
-    fresh: bool = False,
-    executor: Executor | None = None,
-) -> Supervisor:
-    return Supervisor(SupervisorDeps(
-        store=store, reader=reader, settings=settings, triage=triage, review=review, fresh=fresh,
-        triage_max_jobs=triage.deps.limits.max_jobs_per_run if triage else 0, executor=executor))
 
 
 def cmd_run(
@@ -102,17 +87,9 @@ def cmd_run(
         delivery_id,
         settings=settings,
         reader=reader,
-        dry_run=True,
+        dry_run=not getattr(args, "live", False),
         supervisor=supervisor,
     )
-
-
-def output_secrets(result: HandleResult) -> set[str]:
-    """Secret values in the PR (patches, diff, description, commits), so printed output can mask them."""
-    if result.context is None:
-        return set()
-    pr = result.context.pr
-    return secret_values_in([pr.diff, pr.body, *(f.patch for f in pr.files), *(c.message for c in pr.commits)])
 
 
 def format_summary(result: HandleResult) -> str:
@@ -121,7 +98,7 @@ def format_summary(result: HandleResult) -> str:
     ctx = result.context
     pr = ctx.pr
     lines = [
-        f"[dry-run] PR #{pr.number} {pr.title!r} by {pr.author} ({pr.state})",
+        f"[{'dry-run' if ctx.dry_run else 'LIVE'}] PR #{pr.number} {pr.title!r} by {pr.author} ({pr.state})",
         f"  head {pr.head_ref} @ {pr.head_sha[:12]} -> base {pr.base_ref}"
         + ("  [STALE: PR moved past this event]" if ctx.stale else ""),
         f"  {len(pr.files)} files, +{pr.additions}/-{pr.deletions}, {len(pr.commits)} commits, "
@@ -138,7 +115,8 @@ def format_summary(result: HandleResult) -> str:
     lines.append(f"  labels.yml on default branch: {f'{len(ctx.labels)} labels' if ctx.labels else 'MISSING'}")
     if ctx.outcome is not None:
         lines += format_outcome(ctx.outcome)
-    lines.append("  no GitHub writes were made (dry-run): requests above were logged, not sent")
+    if ctx.dry_run:
+        lines.append("  no GitHub writes were made (dry-run): requests above were logged, not sent")
     return "\n".join(lines)
 
 
@@ -249,34 +227,90 @@ def format_approval(a: dict) -> str:
     return line
 
 
+def format_replay_line(name: str, result: HandleResult) -> str:
+    if result.status == "ignored":
+        return f"{name}: ignored ({result.reason})"
+    ctx = result.context
+    line = f"{name}: PR #{ctx.pr.number} @ {ctx.event.head_sha[:7]} {ctx.event.kind}/{ctx.event.action}"
+    if ctx.stale:
+        line += " [stale]"
+    o = ctx.outcome
+    if o is not None:
+        d = o.merge_decision
+        line += f" -> {' > '.join(o.route)}"
+        if d is not None:
+            line += f"; merge {d['outcome']} ({d['rule_id']})"
+        line += "; " + (", ".join(f"{e.action}:{e.status}" for e in o.executions) or "no actions")
+    return line
+
+
+def format_app_check(check: AppCheck) -> str:
+    lines = [*(f"  {i}" for i in check.info), *(f"  PROBLEM: {p}" for p in check.problems),
+             *(f"  warning: {w}" for w in check.warnings)]
+    lines.append("  OK: Shipyard can run with these settings" if check.ok else
+                 "  NOT OK: fix the problems above in the App settings (and accept them on the installation)")
+    return "\n".join(lines)
+
+
+def _add_agent_flags(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--json", action="store_true", help="print the full result as JSON (secrets masked)")
+    cmd.add_argument("--no-triage", action="store_true", help="skip the CI triage agent")
+    cmd.add_argument("--no-review", action="store_true", help="skip the PR review agent")
+    cmd.add_argument("--fresh", action="store_true", help="re-run triage and review instead of using stored results")
+
+
+def _add_mode(cmd: argparse.ArgumentParser, *, live: bool = True) -> None:
+    group = cmd.add_mutually_exclusive_group()
+    group.add_argument("--dry-run", action="store_true", default=True,
+                       help="log each GitHub write instead of sending it (the default)")
+    if live:
+        group.add_argument("--live", action="store_true", help="send the GitHub writes the policy allows")
+    cmd.add_argument("--db", help="SQLite state file (default: data/shipyard.db, or data/shipyard-live.db with --live)")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="shipyard", description="Shipyard DevOps agent (dry-run only)")
+    parser = argparse.ArgumentParser(prog="shipyard", description="Shipyard DevOps agent")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="process one pull request through handle_event()")
     run.add_argument("--pr", type=int, required=True, help="pull request number in the target repo")
-    run.add_argument(
-        "--dry-run", action="store_true", default=True, help="log instead of writing (currently the only mode)"
-    )
-    run.add_argument("--json", action="store_true", help="print the full gathered context as JSON")
-    run.add_argument("--no-triage", action="store_true", help="skip the CI triage agent")
-    run.add_argument("--no-review", action="store_true", help="skip the PR review agent")
-    run.add_argument("--fresh", action="store_true", help="re-run triage and review instead of using stored results")
-    run.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+    _add_mode(run)
+    _add_agent_flags(run)
+
+    replay = sub.add_parser("replay", help="process a recorded webhook delivery (dry run)")
+    replay.add_argument("file", type=Path)
+    _add_mode(replay, live=False)
+    _add_agent_flags(replay)
+    replay.add_argument("--out", help="also write the masked structured result to this folder")
+    replay_dir = sub.add_parser("replay-dir", help="process every recording in a folder, oldest first (dry run)")
+    replay_dir.add_argument("directory", type=Path)
+    _add_mode(replay_dir, live=False)
+    _add_agent_flags(replay_dir)
+    replay_dir.add_argument("--out", help="also write each masked structured result to this folder")
+
+    serve = sub.add_parser("serve", help="run the webhook server")
+    _add_mode(serve)
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--no-triage", action="store_true", help="skip the CI triage agent")
+    serve.add_argument("--no-review", action="store_true", help="skip the PR review agent")
 
     approvals = sub.add_parser("approvals", help="list merges queued for human approval")
     approvals.add_argument("--pr", type=int, help="only this pull request")
     approvals.add_argument("--all", action="store_true", help="include decided and stale approvals")
-    approvals.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+    _add_mode(approvals)
     approve = sub.add_parser("approve", help="approve a queued merge (re-checks the SHA, CI and policy first)")
     approve.add_argument("id", type=int)
     approve.add_argument("--by", required=True, help="who approves (recorded)")
-    approve.add_argument("--dry-run", action="store_true", default=True, help="log the merge request (the only mode)")
-    approve.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+    _add_mode(approve)
     reject = sub.add_parser("reject", help="reject a queued merge")
     reject.add_argument("id", type=int)
     reject.add_argument("--by", required=True, help="who rejects (recorded)")
     reject.add_argument("--reason", required=True)
-    reject.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+    _add_mode(reject)
+
+    sub.add_parser("check-app", help="check the GitHub App's permissions, events and webhook settings")
+    fixtures = sub.add_parser("check-fixtures", help="check recordings for secrets before publishing them")
+    fixtures.add_argument("directories", nargs="*", type=Path, default=[Path(RECORDED_DIR)])
     return parser
 
 
@@ -300,10 +334,72 @@ def cmd_approve(args: argparse.Namespace, executor: Executor) -> int:
     return 0 if outcome.status in ("merged", "dry_run") or args.command == "reject" else 1
 
 
+def cmd_check_fixtures(args: argparse.Namespace) -> int:
+    bad = 0
+    for directory in args.directories:
+        if not directory.is_dir():
+            print(f"{directory}: not a folder")
+            bad += 1
+            continue
+        report = scan_recordings(directory, SecretMaskingFilter.known())
+        files = len(list(directory.glob("*.json")))
+        print(f"{directory}: {files} recording(s), {len(report)} with problems")
+        for name, problems in report.items():
+            print(f"  {name}: {', '.join(problems)}")
+        bad += len(report)
+    return 1 if bad else 0
+
+
+def _print_result(result: HandleResult, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(masked_result(result), indent=2, ensure_ascii=False))
+    else:
+        print(mask_secrets(format_summary(result), output_secrets(result)))
+
+
+def _replay_one(path: Path, recording: Recording, settings: Settings, reader: GitHubReader,
+                supervisor: Supervisor) -> HandleResult:
+    # A new delivery ID per replay: the original one was already processed, so the supervisor would
+    # treat it as a duplicate and do nothing.
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    delivery_id = f"replay-{recording.delivery_id or path.stem}-{stamp}"
+    return handle_event(recording.event, recording.payload, delivery_id, settings=settings, reader=reader,
+                        dry_run=True, supervisor=supervisor)
+
+
+def cmd_serve(args: argparse.Namespace, settings: Settings, reader: GitHubReader, mode: Mode, db: str,
+              agents: tuple, http: httpx.Client | None = None) -> int:
+    import uvicorn
+
+    from shipyard.api.app import create_app
+    from shipyard.api.worker import Worker, WorkerConfig
+
+    if settings.webhook_secret is None:
+        print("configuration error: GITHUB_WEBHOOK_SECRET is not set", file=sys.stderr)
+        return 2
+    try:
+        check = check_app(GitHubAppAuth(settings), settings.target_repo)
+    except (GitHubError, httpx.HTTPError) as exc:
+        check = AppCheck(problems=[f"the App settings could not be read: {exc}"])
+    print("GitHub App check:\n" + format_app_check(check))
+    if mode == "live" and not check.ok:
+        print("refusing to start in live mode until the App check passes", file=sys.stderr)
+        return 2
+    recorder = EventRecorder(RECORDED_DIR, RAW_DIR, SecretMaskingFilter.known())
+    worker = Worker(WorkerConfig(settings=settings, mode=mode, db=db, recorder=recorder, outputs_dir=OUTPUTS_DIR,
+                                 make_reader=lambda: reader, make_agents=lambda _reader: agents, http=http))
+    app = create_app(settings, worker=worker, db=db, recorder=recorder, mode=mode)
+    print(f"Shipyard webhook server, {mode} mode: POST http://{args.host}:{args.port}/webhooks/github")
+    uvicorn.run(app, host=args.host, port=args.port, log_config=None, workers=1)
+    return 0
+
+
 def main(
     argv: list[str] | None = None, *, reader: GitHubReader | None = None, completion: Completion | None = None
 ) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "check-fixtures":  # needs no GitHub App configuration
+        return cmd_check_fixtures(args)
     load_dotenv(".env", override=False)  # cwd only; never walk up into parent folders
     try:
         settings = load_settings()
@@ -311,9 +407,24 @@ def main(
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
     setup_logging(settings.log_level)
+    mode: Mode = "live" if getattr(args, "live", False) else "dry_run"
+    try:
+        if mode == "live":
+            require_live(settings)
+        db = db_path(mode, getattr(args, "db", None))
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    if args.command == "check-app":
+        try:
+            check = check_app(GitHubAppAuth(settings), settings.target_repo)
+        except RUN_ERRORS as exc:
+            log.error("%s: %s", type(exc).__name__, exc)
+            return 1
+        print(format_app_check(check))
+        return 0 if check.ok else 1
     reader = reader or build_reader(settings)
-    db = args.db or os.environ.get("SHIPYARD_DB_PATH") or DEFAULT_DB
-    if args.command != "run":
+    if args.command in ("approvals", "approve", "reject"):
         try:
             store = Store(db)
         except StateSchemaError as exc:
@@ -322,8 +433,9 @@ def main(
         try:
             if args.command == "approvals":
                 return cmd_approvals(args, settings, store)
-            return cmd_approve(args, build_executor(settings, store, reader, dry_run=True))
-        except (GitHubError, ValidationError, httpx.HTTPError) as exc:
+            with state_lock(db):
+                return cmd_approve(args, build_executor(settings, store, reader, dry_run=mode == "dry_run"))
+        except RUN_ERRORS as exc:
             log.error("%s: %s", type(exc).__name__, exc)
             return 1
         finally:
@@ -334,26 +446,48 @@ def main(
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
+    if args.command == "serve":
+        return cmd_serve(args, settings, reader, mode, db, (triage, review))
+    if args.command in ("replay", "replay-dir"):
+        try:
+            items = ([(args.file, load_recording(args.file))] if args.command == "replay"
+                     else recordings_in(args.directory))
+        except (OSError, ValueError) as exc:
+            print(f"cannot read recordings: {exc}", file=sys.stderr)
+            return 2
     try:
         store = Store(db)
     except StateSchemaError as exc:
         print(f"state error: {exc}", file=sys.stderr)
         return 2
-    executor = build_executor(settings, store, reader, dry_run=True)
+    executor = build_executor(settings, store, reader, dry_run=mode == "dry_run")
     supervisor = build_supervisor(settings, reader, store, triage, review, fresh=args.fresh, executor=executor)
     try:
-        result = cmd_run(args, settings, reader, supervisor)
-    except (GitHubError, ValidationError, httpx.HTTPError) as exc:
+        with state_lock(db):
+            if args.command == "run":
+                result = cmd_run(args, settings, reader, supervisor)
+                _print_result(result, args.json)
+                return 0
+            failures = 0
+            for path, recording in items:
+                try:
+                    result = _replay_one(path, recording, settings, reader, supervisor)
+                except (*RUN_ERRORS, ValueError) as exc:
+                    failures += 1
+                    print(f"{path.name}: error: {type(exc).__name__}: {mask_secrets(str(exc))}")
+                    continue
+                if args.out:
+                    write_output(args.out, result.delivery_id, result)
+                if args.command == "replay":
+                    _print_result(result, args.json)
+                else:
+                    print(mask_secrets(format_replay_line(path.name, result), output_secrets(result)))
+            return 1 if failures else 0
+    except RUN_ERRORS as exc:
         log.error("%s: %s", type(exc).__name__, exc)
         return 1
     finally:
         store.close()
-    secrets = output_secrets(result)
-    if args.json:
-        print(json.dumps(mask_strings(result.model_dump(mode="json"), secrets), indent=2, ensure_ascii=False))
-    else:
-        print(mask_secrets(format_summary(result), secrets))
-    return 0
 
 
 if __name__ == "__main__":

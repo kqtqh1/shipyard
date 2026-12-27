@@ -1,4 +1,3 @@
-import pytest
 
 from conftest import SAMPLES, SHA, mock_pr, pull_json, repo_path, sample
 from shipyard.handler import handle_event
@@ -105,10 +104,14 @@ def test_ignored_event_makes_no_github_calls(settings, reader, gh):
     assert gh.calls.call_count == 0
 
 
-def test_live_mode_is_refused(settings, reader, gh):
-    with pytest.raises(ValueError, match="dry_run"):
-        run(sample("pull_request.opened.json"), "pull_request", settings, reader, dry_run=False)
-    assert gh.calls.call_count == 0
+def test_live_mode_gathers_context_without_writing(settings, reader, gh):
+    """handle_event itself never writes: in live mode too, writes belong to the supervisor's executor."""
+    mock_pr(gh, number=9, sha="0" * 40)
+    gh.get(repo_path("/actions/runs"), params={"head_sha": "0" * 40}).respond(200, json={"workflow_runs": []})
+    result = run(sample("pull_request.opened.json"), "pull_request", settings, reader, dry_run=False)
+    assert result.status == "processed" and result.context.dry_run is False
+    assert all(call.request.method == "GET" or call.request.url.path.endswith("/access_tokens")
+               for call in gh.calls)
 
 
 def test_draft_pr_reached_through_workflow_run_is_ignored(settings, reader, gh):
