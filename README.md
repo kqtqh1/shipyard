@@ -3,16 +3,18 @@
 Shipyard is a multi-agent DevOps system for GitHub. It triages failing CI runs, reviews pull requests
 with inline comments, and acts on GitHub only through a deterministic policy engine.
 
-> **Status: foundation + CI Triage agent + PR Review agent.** The current build does six things:
-> - It authenticates as a GitHub App.
-> - It reads PR and CI data from the target repository.
-> - It normalizes `pull_request` and `workflow_run` events.
-> - It triages each failed CI job with the CI Triage agent and proposes actions.
-> - It reviews the PR head with the PR Review agent and prepares the review it would post.
-> - It runs `shipyard run --pr N --dry-run`.
+> **Status: foundation, CI Triage agent, PR Review agent and supervisor.** The current build:
+> - authenticates as a GitHub App;
+> - reads PR and CI data from the target repository;
+> - normalizes `pull_request` and `workflow_run` events;
+> - routes each event through a LangGraph supervisor that runs the CI Triage and PR Review agents and
+>   keeps their results per commit in SQLite;
+> - proposes a merge once a review and green CI exist for the same commit;
+> - writes the text of the PR summary comment;
+> - runs `shipyard run --pr N --dry-run`.
 >
-> It makes **no write calls to GitHub**: proposed actions and the review payload are printed, never
-> executed. The supervisor, the policy engine, the action executor, webhooks and the dashboard come later.
+> It makes **no write calls to GitHub**: proposed actions, the review payload and the summary are
+> printed, never executed. The policy engine, the action executor, webhooks and the dashboard come later.
 
 ## Layout
 
@@ -22,6 +24,11 @@ shipyard/                    # this repo
 │   ├── cli.py               # `shipyard run --pr N --dry-run`
 │   ├── config.py            # settings from env, secret-masking log filter
 │   ├── handler.py           # handle_event(): the one entry point for CLI, replay and webhooks
+│   ├── graph/
+│   │   ├── supervisor.py    # LangGraph supervisor: routing, handoffs, merge gate, proposals
+│   │   ├── store.py         # SQLite shared state per (repo, PR, head SHA), staleness
+│   │   ├── ci.py            # CI status of one commit across workflows and attempts
+│   │   └── summary.py       # the one PR summary comment, rendered by code
 │   ├── llm.py               # models.yaml loader, one LiteLLM call with token/latency tracing
 │   ├── redact.py            # regex secret masking (logs, LLM input, agent output)
 │   ├── globs.py             # skip_paths matching (`**` recursive, `*` within one folder)
@@ -82,7 +89,8 @@ cp .env.example .env                 # then fill it in
 | `SHIPYARD_DEFAULT_BRANCH` | no | Branch the policy and labels are read from. Default `main` |
 | `GITHUB_API_URL` | no | Default `https://api.github.com` |
 | `SHIPYARD_LOG_LEVEL` | no | Default `INFO` |
-| `ANTHROPIC_API_KEY`, or `GROQ_API_KEY` when a role uses a `groq/...` model | for triage | The key LiteLLM needs for `roles.ci_triage` in `config/models.yaml`. Without it, triage returns `unknown` and the run continues |
+| `SHIPYARD_DB_PATH` | no | SQLite file for the supervisor's shared state. Default `data/shipyard.db` (git-ignored) |
+| `ANTHROPIC_API_KEY`, or `GROQ_API_KEY` when a role uses a `groq/...` model | for the agents | The key LiteLLM needs for the roles in `config/models.yaml`. Without it, triage returns `unknown`, the review is incomplete, and the run continues |
 | `SHIPYARD_LIVE_PR` | live tests only | An open PR number in the target repo |
 
 ## GitHub App
@@ -162,8 +170,10 @@ GITHUB_SETUP_TOKEN=... .venv/bin/python scripts/setup_labels.py kqtqh1/groundwor
 ## CLI
 
 ```bash
-shipyard run --pr 12 --dry-run              # summary: PR, CI runs, triage, review, proposed actions
+shipyard run --pr 12 --dry-run              # summary: PR, CI, triage, review, proposals, summary comment
 shipyard run --pr 12 --dry-run --json       # everything as JSON, including traces and the review payload
+shipyard run --pr 12 --dry-run --fresh      # re-run triage and review instead of reusing stored results
+shipyard run --pr 12 --dry-run --db x.db    # another SQLite state file
 shipyard run --pr 12 --dry-run --no-triage  # skip the CI triage agent
 shipyard run --pr 12 --dry-run --no-review  # skip the PR review agent
 shipyard run --pr 12 --dry-run --no-triage --no-review  # gather only, no LLM calls
@@ -182,18 +192,96 @@ it:
    PR reached this way is ignored too.
 3. Fetches the PR snapshot: details, changed files with patches, unified diff, commits and head SHA.
    If the PR has moved past the event's commit, it flags the event as `stale`.
-4. Fetches the CI runs for the head SHA. For each failed run, it fetches the failed jobs, the first
-   failed step and the job log.
+4. Lists every CI run on the event's SHA. For failed runs it fetches the failed jobs, the first
+   failed step and the job log; on a `workflow_run` event only for the run the event is about.
 5. Loads `.shipyard/policy.yaml` and `labels.yml` from the default branch, never from the PR.
-6. Runs the CI Triage agent on each failed job, up to `max_jobs_per_run` per run. A run that failed
-   before any job started (`startup_failure`) is triaged as `unknown` without an LLM call.
-7. Runs the PR Review agent once on the PR head, after triage, so `code_bug` handoffs reach it.
-   The review is skipped for stale events and for CI events (they only triage), and when this App
-   already posted a review with the marker for this head SHA.
+6. Hands this context to the supervisor (below).
+
+Each CLI run is a new delivery. Stored triage and review results are reused, so running the same PR
+again makes no model call unless `--fresh` is given.
 
 Printed output, summary and `--json`, is secret-masked: known patterns plus every value the secret
 scanner finds in the PR's patches, diff, description and commits. Raw CI logs are masked by pattern
 only, so still don't paste `--json` output anywhere public.
+
+## Supervisor
+
+```
+record ──► triage? ──► decide ──► review? ──► gate ──► summarize
+  │                                                     ▲
+  └──────────────── duplicate delivery ─────────────────┘
+```
+
+The supervisor (`graph/supervisor.py`) is a LangGraph `StateGraph`. The two agents are their own
+compiled subgraphs, called from its nodes. Routing is plain code:
+
+| Event | Route |
+|---|---|
+| `pull_request` | Review the head. Triage any failed CI job on it that is not triaged yet |
+| `workflow_run` failed | Triage the event's failed jobs (not other workflows', not an older attempt). Review only when triage hands off a `code_bug` |
+| `workflow_run` green | No model call. Re-check whether a merge can be proposed |
+| Event for an old SHA | Record its CI runs under that SHA. Nothing else |
+| Delivery seen before | Nothing new. The summary comes from stored state |
+
+**Shared state.** SQLite (`graph/store.py`) holds, per `(repo, PR, head SHA)`:
+- CI runs, kept per run attempt;
+- triage results, per job attempt;
+- reviews, per revision;
+- proposals, unique per key;
+- pending approvals;
+- model calls, with role, model, tokens, latency and error per call.
+
+Only masked agent output is stored, never patches, logs or PR descriptions. Proposals are marked
+*proposed*; whether they were posted is for the executor to record. Proposals are rebuilt from stored
+results on every event, so an error after a result was saved can't lose them. A triage that hit a
+model error is retried once. A new review revision supersedes the older revision's proposals, only
+the newest summary text stays proposed, and triage of a replaced CI attempt (e.g. a passing re-run)
+no longer applies. The file records a schema version; a file from an older version is refused with
+a message to delete it (it only holds dry-run state).
+
+**Stale state.** The live PR head, as GitHub reports it, decides what is current:
+- On every event, all rows of that PR for any other SHA become `stale`: triage, reviews, proposals
+  and pending approvals.
+- A late event for an old commit is recorded and changes nothing. It can never mark the new head stale.
+- After the agents run, the head is fetched again. If someone pushed in the meantime, the results
+  are stored as stale and nothing is proposed.
+
+**Handoff.** When triage finds a `code_bug` in a file the PR changed, the review gets the failing
+test and error.
+- If CI failed before the review, the first review gets the handoff.
+- If the review came first and has no finding on the handed-off line, the review runs once more with
+  it. That second run is stored as revision 2. A review whose model call failed is retried on the
+  next event.
+- A SHA gets at most 3 review revisions.
+
+**Merge proposal.**
+- A merge is proposed only when a stored review and green CI exist for the **same** SHA, whichever
+  arrived last. Green means the latest attempt of every workflow on that SHA succeeded. A workflow
+  that concluded `skipped` or `neutral` ran no checks and is left out.
+- The PR must also be open, and the policy must be valid and allow `merge`.
+- The proposal carries the SHA, the review verdict and the injection flag. It is proposed whatever
+  the verdict: the policy engine (later) decides, the supervisor never allows or blocks.
+- The injection check runs again on every event, because a description can be edited after the review.
+- A proposal follows its facts. If a re-run fails, the merge proposal is withdrawn. If CI turns green
+  again, it comes back. If the facts change (an edited description, a new review revision), the
+  proposal is updated or superseded, and its pending approvals become stale.
+
+**Summary comment.** `graph/summary.py` renders one comment per PR, with the marker
+`<!-- shipyard:summary -->`. It shows:
+- CI status per workflow;
+- triage results;
+- the review verdict;
+- prompt injection;
+- the merge state;
+- the policy result ("not evaluated yet" until the policy engine exists);
+- what a human needs to do.
+
+Text from the PR or a model can't `@mention` anyone or open an HTML comment. The supervisor proposes
+`update_summary_comment` with the text; the executor (later) finds the comment by marker and bot
+login, and edits it.
+
+**Tracking.** The result carries a trace per node (latency, model calls, models, tokens), and every
+model call is stored in `agent_runs` with its delivery ID and commit SHA.
 
 ## CI Triage agent
 
@@ -315,9 +403,8 @@ PR head ─► plan ─────────────────► llm �
 - Without a valid policy nothing is skipped, approval is withheld and no payload is prepared.
 
 **Known limitations.**
-- A triage handoff reaches the reviewer only when the review runs after CI has failed, as with
-  `shipyard run --pr N`. On a real `workflow_run` event, triage produces the handoff but the review
-  is skipped (CI events only triage). Routing it to a fresh review is the supervisor's job.
+- A handoff that arrives after the review produces a second review (revision 2) of the same commit.
+  The executor will have to decide how to post it, given one review per commit.
 - "Already reviewed this SHA" needs `GITHUB_APP_SLUG` to recognize the App's own reviews. Without it,
   Shipyard logs a warning and reviews again.
 - `read_file` output is masked by pattern. A file that mentions both PEM markers in code has the text
@@ -326,7 +413,7 @@ PR head ─► plan ─────────────────► llm �
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 246 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 289 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -340,8 +427,9 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_auth.py` | JWT claims and signature; token scoped to one repo with read-only permissions; caching and renewal; installation lookup; errors that don't leak the key; log masking; settings validation |
 | `test_github_reader.py` | GET-only with the installation token; pagination through `Link`, including `/repositories/<id>` links; refusal of other hosts; diffs too large to return; retries on rate limits; plain 403 not retried; token refresh on 401; 404s; PR lookup by SHA with fallback; jobs and steps; log redirect fetched without `Authorization`; expired logs; YAML loaded from `main` |
 | `test_events.py` | All three kit fixtures; SHA-based PR resolution left to the handler; ignoring drafts, unhandled actions, other repositories and Shipyard's own bot (but not Dependabot); PR references from other repositories; rejection of malformed SHAs |
-| `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode refused; triage of failed jobs; drafts reached through CI; runs with no jobs; one review per head SHA (own marker only), none for CI or stale events |
-| `test_cli.py` | `run --pr 3 --dry-run` summary with triage and review; dry-run is the default; `--json` with trace; `--no-triage`, `--no-review`; LLM failure not fatal; triage handoff reaches the review; secrets masked in summary, `--json` and model input; exit codes for missing configuration (2) and GitHub errors (1) |
+| `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode refused; drafts reached through CI; CI events list every run on the SHA but fetch jobs only for their own |
+| `test_cli.py` | `run --pr 3 --dry-run` summary with triage, review, proposals and summary comment; dry-run is the default; `--json` with trace; `--no-triage`, `--no-review`, `--fresh`; a second run reuses stored results; LLM failure not fatal; triage handoff reaches the review; secrets masked in summary, `--json` and model input; exit codes for missing configuration (2) and GitHub errors (1) |
+| `test_supervisor.py` | Through `handle_event()` with a temp SQLite file. Regressions: other workflows and older attempts are not triaged; older review revisions, older summaries and replaced CI attempts are superseded; a non-mapping `merge:` policy doesn't crash; triage is kept per PR when two PRs share a head; old state files are refused; proposals survive a GitHub error after the review; a merge proposal is withdrawn on a failed re-run and comes back; edits and new revisions invalidate approvals; a late event leaves the summary unchanged; handoffs after a fresh revision; a failed triage is retried once. Both event orders (review then green CI, green CI then review) give exactly one merge proposal and no model call on green CI. A merge is proposed whatever the verdict, and never on failed CI. `pull_request.synchronize.json` makes the old review, merge proposal and pending approval stale, in both orders of the new commit's CI and review. Late CI and late events for the old commit change nothing. A push during the review discards its proposals. The handoff after the review triggers one review revision. A handoff already covered triggers none. CI failing before the review hands off into the first review. Redelivered events make no model calls or rows. A failed review is retried, a stored one reused unless `--fresh`. An App review on GitHub suppresses only `submit_review`. CI status across workflows and attempts. The summary comment, neutralized text and live injection scan. A missing policy blocks the merge proposal. No secret in the database file. Tokens and latency per agent run |
 | `test_diff_mapper.py` | Real groundwork PR patches: every commentable line matches the file at the head SHA; no-count hunks, no-newline markers, `++`/`--` content, CRLF, form feeds, renames, removed files, wrong counts |
 | `test_globs.py` | `skip_paths` semantics: `**`, `*`, basename patterns |
 | `test_secret_scan.py` | Provider keys and bearer tokens on the right line; quoted assignments found but code not; PEM blocks as one finding, fully masked, never carried past non-key lines or across hunks; identifiers like `get_prod_configuration` not keys; removed and context lines masked but not reported |

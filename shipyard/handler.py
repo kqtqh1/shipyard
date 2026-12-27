@@ -2,9 +2,9 @@
 
 It normalizes the event and gathers everything later steps decide on, using read-only GitHub calls
 only: the PR snapshot, CI runs for the head SHA (failed jobs, first failed step, job log) and the
-policy and labels from the default branch. When a triage agent is passed in, every failed job is
-triaged; when a review agent is passed in, the PR head is reviewed once, after triage, so code-bug
-handoffs reach the reviewer. Agents only return proposed actions. Nothing here writes to GitHub.
+policy and labels from the default branch. When a supervisor is passed in, it gets that context and
+decides which agents run (see shipyard/graph/). Agents only return proposed actions. Nothing here
+writes to GitHub.
 """
 
 from __future__ import annotations
@@ -72,6 +72,10 @@ class FailedJob(BaseModel):
 class CIRun(BaseModel):
     id: int
     name: str | None
+    workflow_id: int | None = None
+    head_sha: str | None = None
+    created_at: str | None = None
+    jobs_fetched: bool = False  # failed_jobs is only meaningful when True
     event: str | None
     status: str | None
     conclusion: str | None
@@ -88,9 +92,7 @@ class EventContext(BaseModel):
     policy: dict[str, Any] | None
     labels: list[dict[str, Any]] | None
     dry_run: bool
-    triage: list[Any] = []  # TriageResult per failed job (typed loosely to keep agents out of this module)
-    review: Any = None  # ReviewResult for the PR head
-    review_skipped: str | None = None
+    outcome: Any = None  # SupervisorResult (typed loosely to keep the graph out of this module)
 
 
 class HandleResult(BaseModel):
@@ -108,9 +110,7 @@ def handle_event(
     settings: Settings,
     reader: GitHubReader,
     dry_run: bool = True,
-    triage: Callable[..., Any] | None = None,
-    triage_max_jobs: int = 3,
-    review: Callable[..., Any] | None = None,
+    supervisor: Callable[[EventContext], Any] | None = None,
 ) -> HandleResult:
     if not dry_run:
         raise ValueError("live mode is not available yet: Shipyard only runs with dry_run=True")
@@ -139,11 +139,17 @@ def handle_event(
     if stale:
         log.warning("PR #%s head moved %s -> %s", pr.number, normalized.head_sha[:7], pr.head_sha[:7])
 
+    # Every run on the SHA, so CI status covers all workflows. Jobs and logs are fetched for failed
+    # runs; on a CI event only for the run the event is about.
+    ci_runs: list[CIRun] = []
     if normalized.kind == "workflow_run":
-        runs = [reader.get_workflow_run(normalized.run_id, normalized.run_attempt)]
+        event_run = reader.get_workflow_run(normalized.run_id, normalized.run_attempt)
+        ci_runs.append(fetch_ci_run(reader, event_run))
+        others = [r for r in reader.list_workflow_runs(normalized.head_sha)
+                  if (r["id"], r.get("run_attempt", 1)) != (normalized.run_id, normalized.run_attempt)]
+        ci_runs += [fetch_ci_run(reader, run, with_jobs=False) for run in others]
     else:
-        runs = reader.list_workflow_runs(normalized.head_sha)
-    ci_runs = [fetch_ci_run(reader, run) for run in runs]
+        ci_runs = [fetch_ci_run(reader, run) for run in reader.list_workflow_runs(normalized.head_sha)]
 
     policy = reader.get_yaml(POLICY_PATH)
     labels = reader.get_yaml(LABELS_PATH)
@@ -153,48 +159,10 @@ def handle_event(
     context = EventContext(
         event=normalized, pr=pr, stale=stale, ci_runs=ci_runs, policy=policy, labels=labels, dry_run=dry_run
     )
-    if triage is not None and stale:
-        log.info("PR #%s: skipped triage, the event's commit %s is no longer the PR head",
-                 pr.number, normalized.head_sha[:7])
-    elif triage is not None:
-        for run in ci_runs:
-            jobs = run.failed_jobs
-            if not jobs and run.conclusion in FAILED_CONCLUSIONS:
-                # e.g. startup_failure from an invalid workflow file: no job ran, so there is no log.
-                jobs = [FailedJob(id=0, name="(no job ran)", conclusion=run.conclusion, html_url=run.html_url,
-                                  failed_step=None, failed_step_number=None, log=None)]
-            for job in jobs[:triage_max_jobs]:
-                context.triage.append(triage(job, run, pr, policy, labels))
-            if len(run.failed_jobs) > triage_max_jobs:
-                log.warning("run %s: triaged %d of %d failed jobs", run.id, triage_max_jobs, len(run.failed_jobs))
-    if review is not None:
-        context.review_skipped = review_skip_reason(reader, normalized, pr, stale, settings.bot_login)
-        if context.review_skipped:
-            log.info("PR #%s: skipped review: %s", pr.number, context.review_skipped)
-        else:
-            handoffs = [t.handoff for t in context.triage if getattr(t, "handoff", None)]
-            context.review = review(pr, policy, labels, handoffs)
+    if supervisor is not None:
+        context.outcome = supervisor(context)
     log.info("dry-run: gathered context for PR #%s @ %s; no GitHub writes", pr.number, normalized.head_sha[:7])
     return HandleResult(status="processed", delivery_id=delivery_id, context=context)
-
-
-def review_skip_reason(
-    reader: GitHubReader, event: NormalizedEvent, pr: PRSnapshot, stale: bool, bot_login: str | None
-) -> str | None:
-    """Review each head SHA once: on pull_request events, and not when this App already reviewed it."""
-    if stale:
-        return f"the event's commit {event.head_sha[:7]} is no longer the PR head"
-    if event.kind != "pull_request":
-        return "reviews run on pull_request events; CI events only triage"
-    if not bot_login:
-        log.warning("GITHUB_APP_SLUG is not set: cannot tell whether this App already reviewed %s", pr.head_sha[:7])
-    marker = REVIEW_MARKER.format(sha=pr.head_sha)
-    for existing in reader.list_pull_reviews(pr.number):
-        # Only this App's own reviews count: a marker in someone else's review must not suppress ours.
-        if (bot_login and (existing.get("user") or {}).get("login") == bot_login
-                and existing.get("commit_id") == pr.head_sha and marker in (existing.get("body") or "")):
-            return f"this App already reviewed {pr.head_sha[:7]}"
-    return None
 
 
 def fetch_pr_snapshot(reader: GitHubReader, number: int) -> PRSnapshot:
@@ -220,18 +188,22 @@ def fetch_pr_snapshot(reader: GitHubReader, number: int) -> PRSnapshot:
     )
 
 
-def fetch_ci_run(reader: GitHubReader, run: dict[str, Any]) -> CIRun:
+def fetch_ci_run(reader: GitHubReader, run: dict[str, Any], *, with_jobs: bool = True) -> CIRun:
     ci_run = CIRun(
         id=run["id"],
         name=run.get("name"),
+        workflow_id=run.get("workflow_id"),
+        head_sha=run.get("head_sha"),
+        created_at=run.get("created_at"),
         event=run.get("event"),
         status=run.get("status"),
         conclusion=run.get("conclusion"),
         run_attempt=run.get("run_attempt", 1),
         html_url=run.get("html_url"),
     )
-    if ci_run.conclusion not in FAILED_CONCLUSIONS:
+    if ci_run.conclusion not in FAILED_CONCLUSIONS or not with_jobs:
         return ci_run
+    ci_run.jobs_fetched = True
     for job in reader.list_run_jobs(ci_run.id, ci_run.run_attempt):
         if job.get("conclusion") not in FAILED_CONCLUSIONS:
             continue
