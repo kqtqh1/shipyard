@@ -104,7 +104,11 @@ def pull_json(number: int = 3, sha: str = SHA, **overrides) -> dict:
     return data
 
 
-def mock_pr(gh, number: int = 3, sha: str = SHA, **overrides) -> None:
+FEES_PATCH = "@@ -10,1 +10,1 @@\n-    return round(amount * rate)\n+    return int(amount * rate)"
+
+
+def mock_pr(gh, number: int = 3, sha: str = SHA, files: list[dict] | None = None, reviews: list[dict] | None = None,
+            **overrides) -> None:
     """Mock every read handle_event makes for one PR."""
     pull = pull_json(number, sha, **overrides)
     gh.get(repo_path(f"/pulls/{number}"), headers={"Accept": "application/vnd.github.diff"}).respond(
@@ -113,16 +117,11 @@ def mock_pr(gh, number: int = 3, sha: str = SHA, **overrides) -> None:
     gh.get(repo_path(f"/pulls/{number}")).respond(200, json=pull)
     gh.get(repo_path(f"/pulls/{number}/files")).respond(
         200,
-        json=[
-            {
-                "filename": "app/fees.py",
-                "status": "modified",
-                "additions": 1,
-                "deletions": 1,
-                "patch": "@@ -10,1 +10,1 @@\n-    return round(amount * rate)\n+    return int(amount * rate)",
-            }
+        json=files if files is not None else [
+            {"filename": "app/fees.py", "status": "modified", "additions": 1, "deletions": 1, "patch": FEES_PATCH}
         ],
     )
+    gh.get(repo_path(f"/pulls/{number}/reviews")).respond(200, json=reviews or [])
     gh.get(repo_path(f"/pulls/{number}/commits")).respond(
         200, json=[{"sha": sha, "commit": {"message": "perf: faster fee rounding"}}]
     )

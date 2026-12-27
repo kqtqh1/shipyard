@@ -145,6 +145,9 @@ class GitHubReader:
     def list_pull_commits(self, number: int) -> list[dict]:
         return self._paginate(f"/pulls/{number}/commits")
 
+    def list_pull_reviews(self, number: int) -> list[dict]:
+        return self._paginate(f"/pulls/{number}/reviews")
+
     def find_pulls_for_sha(self, sha: str) -> list[dict]:
         """Open PRs whose head is `sha` (workflow_run payloads from forks have no PR reference)."""
         pulls = self._paginate(f"/commits/{sha}/pulls")

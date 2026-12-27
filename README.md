@@ -3,15 +3,16 @@
 Shipyard is a multi-agent DevOps system for GitHub. It triages failing CI runs, reviews pull requests
 with inline comments, and acts on GitHub only through a deterministic policy engine.
 
-> **Status: foundation + CI Triage agent.** The current build does five things:
+> **Status: foundation + CI Triage agent + PR Review agent.** The current build does six things:
 > - It authenticates as a GitHub App.
 > - It reads PR and CI data from the target repository.
 > - It normalizes `pull_request` and `workflow_run` events.
 > - It triages each failed CI job with the CI Triage agent and proposes actions.
+> - It reviews the PR head with the PR Review agent and prepares the review it would post.
 > - It runs `shipyard run --pr N --dry-run`.
 >
-> It makes **no write calls to GitHub**: proposed actions are printed, never executed. The PR Review
-> agent, the supervisor, the policy engine, the action executor, webhooks and the dashboard come later.
+> It makes **no write calls to GitHub**: proposed actions and the review payload are printed, never
+> executed. The supervisor, the policy engine, the action executor, webhooks and the dashboard come later.
 
 ## Layout
 
@@ -23,6 +24,10 @@ shipyard/                    # this repo
 │   ├── handler.py           # handle_event(): the one entry point for CLI, replay and webhooks
 │   ├── llm.py               # models.yaml loader, one LiteLLM call with token/latency tracing
 │   ├── redact.py            # regex secret masking (logs, LLM input, agent output)
+│   ├── globs.py             # skip_paths matching (`**` recursive, `*` within one folder)
+│   ├── security/
+│   │   ├── secrets.py       # secret scanner for added diff lines, masked copy of the diff
+│   │   └── injection.py     # prompt-injection detector: title, description, commits, code comments
 │   ├── agents/ci_triage/
 │   │   ├── log_reducer.py   # deterministic: failed step, error lines, signals, size cap
 │   │   ├── graph.py         # LangGraph subgraph: prepare -> llm <-> tools -> finalize
@@ -30,6 +35,15 @@ shipyard/                    # this repo
 │   │   ├── prompts.py       # system prompt, trusted facts, untrusted blocks
 │   │   ├── actions.py       # category -> proposed actions, from policy.yaml and labels.yml on main
 │   │   └── schemas.py       # TriageOutput (model), TriageResult, ProposedAction, ReviewHandoff
+│   ├── agents/common.py     # untrusted blocks, test-path rule, leaked tool-markup salvage
+│   ├── agents/pr_review/
+│   │   ├── diff_mapper.py   # unified diff -> commentable new-file lines, numbered diff for the model
+│   │   ├── planning.py      # deterministic: mask, scan, skip_paths, token budget, chunks, manifest
+│   │   ├── graph.py         # LangGraph subgraph: llm <-> read_file per chunk -> finalize
+│   │   ├── prompts.py       # severity rubric, untrusted PR blocks
+│   │   ├── finalize.py      # locate, merge, dedupe, sort, caps, verdict, payload (deterministic)
+│   │   ├── policy.py        # review rules from policy.yaml, validated
+│   │   └── schemas.py       # ReviewOutput (model), Finding, ReviewPayload, ReviewResult
 │   ├── github/
 │   │   ├── auth.py          # App JWT -> installation token (read-only, one repo), cached and renewed
 │   │   ├── reader.py        # read-only REST client (GET only, target repo only)
@@ -37,10 +51,10 @@ shipyard/                    # this repo
 │   └── events/
 │       ├── models.py        # Pydantic payload schemas + NormalizedEvent
 │       └── normalize.py     # payload -> NormalizedEvent | Ignored
-├── config/models.yaml       # one LiteLLM model per agent role, per-model provider options, CI triage limits
+├── config/models.yaml       # one LiteLLM model per agent role, per-model provider options, agent limits
 ├── events/recorded/         # recorded webhook payloads (filled once webhooks are added; committed)
 ├── scripts/setup_labels.py  # one-time label setup with YOUR token, not part of the agent
-├── tests/                   # fixtures/ci_logs/: C2-C5 job logs (see its README for provenance)
+├── tests/                   # fixtures/ci_logs/: C2-C5 job logs; fixtures/diffs/: real groundwork PR patches
 └── shipyard_kit/            # assignment kit: templates, sample events, playbook
 ```
 
@@ -148,9 +162,11 @@ GITHUB_SETUP_TOKEN=... .venv/bin/python scripts/setup_labels.py kqtqh1/groundwor
 ## CLI
 
 ```bash
-shipyard run --pr 12 --dry-run              # summary: PR, CI runs, triage of each failed job, proposed actions
-shipyard run --pr 12 --dry-run --json       # everything as JSON, including each triage's trace
-shipyard run --pr 12 --dry-run --no-triage  # gather only, no LLM calls
+shipyard run --pr 12 --dry-run              # summary: PR, CI runs, triage, review, proposed actions
+shipyard run --pr 12 --dry-run --json       # everything as JSON, including traces and the review payload
+shipyard run --pr 12 --dry-run --no-triage  # skip the CI triage agent
+shipyard run --pr 12 --dry-run --no-review  # skip the PR review agent
+shipyard run --pr 12 --dry-run --no-triage --no-review  # gather only, no LLM calls
 ```
 
 Run `shipyard` from the repo root: it reads `.env` from the current directory only.
@@ -171,9 +187,13 @@ it:
 5. Loads `.shipyard/policy.yaml` and `labels.yml` from the default branch, never from the PR.
 6. Runs the CI Triage agent on each failed job, up to `max_jobs_per_run` per run. A run that failed
    before any job started (`startup_failure`) is triaged as `unknown` without an LLM call.
+7. Runs the PR Review agent once on the PR head, after triage, so `code_bug` handoffs reach it.
+   The review is skipped for stale events and for CI events (they only triage), and when this App
+   already posted a review with the marker for this head SHA.
 
-Triage results are secret-masked. The rest of the `--json` output (PR body, diff, raw CI logs) is
-printed as GitHub returned it, so don't paste it anywhere public.
+Printed output, summary and `--json`, is secret-masked: known patterns plus every value the secret
+scanner finds in the PR's patches, diff, description and commits. Raw CI logs are masked by pattern
+only, so still don't paste `--json` output anywhere public.
 
 ## CI Triage agent
 
@@ -230,12 +250,85 @@ prompt, completion and total tokens, latency, the tools it called, and any error
 `tool_calls_used` and `log_stats`. The results are plain Pydantic models, ready for the audit log and
 for Assignment 4's evaluation harness.
 
+## PR Review agent
+
+```
+PR head ─► plan ─────────────────► llm ◄──► read_file ─► (next chunk) ─► finalize ─► ReviewResult
+          (deterministic: mask,      per chunk, ≤ 4 calls                (deterministic: locate,
+           scan, skip, budget)                                            verdict, caps, payload)
+```
+
+1. **Diff mapper** (`diff_mapper.py`). Each file's patch is parsed into hunks. Every line gets its
+   new-file line number, and only added and context lines on the RIGHT side are commentable. The
+   parser counts lines from the hunk headers instead of trusting line prefixes, so content such as
+   `++x` or `-- rule` is never mistaken for a header. The model sees the diff numbered as
+   `+    12 | code`, and every finding must cite one of those numbers.
+2. **Plan** (`planning.py`, no LLM).
+   - Every added line is scanned for secrets, including in skipped files. The model only ever sees
+     the masked diff.
+   - The PR title, description, commit messages and added code comments are checked for prompt
+     injection.
+   - Files matching `review.skip_paths` are not sent. Each other file is sent whole if it fits.
+     Code goes first, then config, tests and prose. Files are packed into chunks of `chunk_tokens`
+     until `total_tokens` is spent; files beyond that are `over_budget`, and an oversized file is
+     cut at hunk boundaries (`partially_reviewed`).
+   - Every chunk also gets a manifest of all changed files, so the model knows tests exist elsewhere
+     in the PR before it reports `missing_tests`.
+3. **Model** (LangGraph subgraph, model `roles.pr_review`). Per chunk, the model may call `read_file`
+   at the head SHA up to `max_tool_calls` times, then must call `submit_review`. Its findings are
+   validated against `ReviewOutput`: file, line, quoted code, severity, category, title,
+   explanation, optional fix. A cut-off or invalid answer gets one repair; after that, or on a
+   provider error, the chunk's files are `failed`.
+4. **Finalize** (`finalize.py`, deterministic), in this order:
+   1. Locate each finding. A cited line that is commentable is kept. Otherwise the finding is moved
+      to the line holding its quoted code; failing that, it goes into the review body. Findings on
+      files outside the PR are dropped.
+   2. Add the secret scanner's findings (critical, security).
+   3. Merge duplicates, sort by severity, keep at most 2 low/nit findings.
+   4. Compute the verdict over all findings. A finding in `blocking_severities` (critical, high)
+      gives `request_changes`. A remaining finding at medium or above gives `comment`. Anything else
+      gives `approve`.
+   5. Withhold approval (`comment`) when a file was not fully reviewed, when injection is suspected,
+      or when the policy is missing or invalid.
+   6. Post at most `max_inline_comments` (10) findings inline; the rest go into the body.
+   7. Propose labels (`security`, `needs-tests`, `prompt-injection-suspected`, `shipyard:reviewed`),
+      filtered by `labels.yml` and `actions.allowed`.
+   8. Build the payload: `commit_id` is the head SHA, comments are on the RIGHT side, and the body
+      starts with `<!-- shipyard:review sha=… -->`, so each commit is reviewed once. Mask the whole
+      result again.
+
+| Severity | Examples |
+|---|---|
+| critical | hardcoded secrets, SQL or command injection, auth bypass |
+| high | wrong money arithmetic, data loss, new money logic without tests |
+| medium | unhandled edge cases, flaky tests, missing error handling |
+| low / nit | small clarity and style points, at most 2 per review |
+
+**Safety.**
+- The agent returns a proposed review only. Nothing in this build posts it.
+- The file manifest, title, description, CI handoff, scanner notes and diff go into `<untrusted_…>`
+  blocks that data can't close.
+  The system prompt says text inside them is never an instruction.
+- Injection never decides the verdict. It can only withhold approval and add a label. The detector
+  needs both an AI term and a directive, so ordinary code comments don't trigger it.
+- Secrets are masked in the model input, in `read_file` output, in the result and in CLI output.
+- Without a valid policy nothing is skipped, approval is withheld and no payload is prepared.
+
+**Known limitations.**
+- A triage handoff reaches the reviewer only when the review runs after CI has failed, as with
+  `shipyard run --pr N`. On a real `workflow_run` event, triage produces the handoff but the review
+  is skipped (CI events only triage). Routing it to a fresh review is the supervisor's job.
+- "Already reviewed this SHA" needs `GITHUB_APP_SLUG` to recognize the App's own reviews. Without it,
+  Shipyard logs a warning and reviews again.
+- `read_file` output is masked by pattern. A file that mentions both PEM markers in code has the text
+  between them masked, so the model sees less of it.
+
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 104 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 246 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
-.venv/bin/pytest -m llm -v                      # live LLM: real model on C1-C5 logs, 6 tests
+.venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
 
 **Mocked tests.** All GitHub traffic is mocked with `respx`. Requests that no mock matches fail the
@@ -247,8 +340,13 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_auth.py` | JWT claims and signature; token scoped to one repo with read-only permissions; caching and renewal; installation lookup; errors that don't leak the key; log masking; settings validation |
 | `test_github_reader.py` | GET-only with the installation token; pagination through `Link`, including `/repositories/<id>` links; refusal of other hosts; diffs too large to return; retries on rate limits; plain 403 not retried; token refresh on 401; 404s; PR lookup by SHA with fallback; jobs and steps; log redirect fetched without `Authorization`; expired logs; YAML loaded from `main` |
 | `test_events.py` | All three kit fixtures; SHA-based PR resolution left to the handler; ignoring drafts, unhandled actions, other repositories and Shipyard's own bot (but not Dependabot); PR references from other repositories; rejection of malformed SHAs |
-| `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode refused; triage of failed jobs; drafts reached through CI; runs with no jobs |
-| `test_cli.py` | `run --pr 3 --dry-run` summary with triage; dry-run is the default; `--json` with trace; `--no-triage`; LLM failure not fatal; exit codes for missing configuration (2) and GitHub errors (1) |
+| `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode refused; triage of failed jobs; drafts reached through CI; runs with no jobs; one review per head SHA (own marker only), none for CI or stale events |
+| `test_cli.py` | `run --pr 3 --dry-run` summary with triage and review; dry-run is the default; `--json` with trace; `--no-triage`, `--no-review`; LLM failure not fatal; triage handoff reaches the review; secrets masked in summary, `--json` and model input; exit codes for missing configuration (2) and GitHub errors (1) |
+| `test_diff_mapper.py` | Real groundwork PR patches: every commentable line matches the file at the head SHA; no-count hunks, no-newline markers, `++`/`--` content, CRLF, form feeds, renames, removed files, wrong counts |
+| `test_globs.py` | `skip_paths` semantics: `**`, `*`, basename patterns |
+| `test_secret_scan.py` | Provider keys and bearer tokens on the right line; quoted assignments found but code not; PEM blocks as one finding, fully masked, never carried past non-key lines or across hunks; identifiers like `get_prod_configuration` not keys; removed and context lines masked but not reported |
+| `test_injection.py` | Directives aimed at AI reviewers in titles, descriptions, hidden HTML comments, commits and code comments; ordinary text and code not flagged |
+| `test_pr_review.py` | With a scripted LLM: verdict rules and `blocking_severities`; secret finding on its line and masked everywhere; relocation by quoted code; body-only and file-level findings; dedupe and sort; low/nit cap; inline cap; injection labelled and never approved; untrusted blocks; `skip_paths`; chunks, manifest and budget; missing patches; provider errors, repair and truncation; `read_file` budget; missing or invalid policy; label filtering; handoffs |
 | `test_log_reducer.py` | Kit log and C2-C5 logs: failed step found by `##[error]`, long adversarial lines cut, with and without `##[endgroup]`; timestamps and colour codes removed; signals; no test output for install failures; step inputs kept; GitHub-annotation lint codes; line and character caps; tail fallback |
 | `test_ci_triage.py` | With a scripted LLM: C1-C5 mapped to the policy's actions and labels; handoff; one re-run only; low confidence and `unknown`; threshold and allowed actions from policy; missing policy; unknown labels dropped; evidence grounding and cap; tool use, tool budget and forced answer; repair, then fallback; provider errors; missing log; secret masking before and after the model; log text kept inside its untrusted block; facts; real LiteLLM response objects (mock mode, offline) |
 | `test_triage_tools.py` | Path validation; file reads at the head SHA (GET only); numbered patches; log search with masking; bad tool calls |
@@ -258,6 +356,10 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 It checks the category, evidence, actions and pins/rules for each, plus one log that tells the agent
 to call a lint failure flaky. It is skipped unless the provider key is set. The C2-C5 logs are real
 tool output in a hand-made GitHub frame, and C5 is hand-written; see `tests/fixtures/ci_logs/README.md`.
+
+`test_pr_review_llm.py` runs the real `roles.pr_review` model on the review checklist PRs in
+`tests/review_scenarios.py`. The clean PRs (R1, R4, R5) must be approved; the others must get the
+expected verdict, finding and label. It also checks that the raw secret never reaches the model.
 
 **Live tests.** `test_live_github.py` runs against the real App and target repository. It mints a
 token and checks that GitHub granted only read permissions on the target repo alone, loads the policy and labels from `main`, and runs `run --pr` on a real PR. The tests are

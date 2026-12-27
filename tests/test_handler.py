@@ -168,3 +168,74 @@ def test_stale_workflow_run_is_not_triaged(settings, reader, gh):
     ctx = run(sample("workflow_run.completed.failure.json"), "workflow_run", settings, reader,
               triage=make(reader)).context
     assert ctx.stale is True and ctx.triage == [] and llm.requests == []
+
+
+# --- PR review integration ------------------------------------------------------------------
+
+def scripted_review(*responses):
+    from review_scenarios import ScriptedLLM
+
+    from shipyard.agents.pr_review import PRReviewAgent, ReviewDeps
+    from shipyard.llm import ReviewLimits
+
+    llm = ScriptedLLM(*responses)
+    return llm, PRReviewAgent(ReviewDeps(completion=llm, model="test/model", limits=ReviewLimits()))
+
+
+OPENED_SHA = "0" * 40  # head of the kit's pull_request.opened.json (PR 9)
+
+
+def mock_opened_pr(gh, **kwargs):
+    mock_pr(gh, number=9, sha=kwargs.pop("sha", OPENED_SHA), **kwargs)
+    gh.get(repo_path("/actions/runs"), params={"head_sha": OPENED_SHA}).respond(200, json={"workflow_runs": []})
+
+
+def bot_review(sha=OPENED_SHA, login="shipyard-test[bot]"):
+    return {"id": 1, "user": {"login": login}, "commit_id": sha, "state": "COMMENTED",
+            "body": f"<!-- shipyard:review sha={sha} -->\n### Shipyard review: comment"}
+
+
+def test_pull_request_event_is_reviewed_once_with_only_reads(settings, reader, gh):
+    from review_scenarios import review_submit
+
+    mock_opened_pr(gh)
+    llm, agent = scripted_review(review_submit())
+    ctx = run(sample("pull_request.opened.json"), "pull_request", settings, reader, review=agent).context
+    assert ctx.review.head_sha == OPENED_SHA and ctx.review.payload.commit_id == OPENED_SHA and len(llm.requests) == 1
+    assert [c.request.method for c in gh.calls if c.request.method != "GET"] == ["POST"]  # token mint only
+
+
+def test_commit_this_app_already_reviewed_is_skipped(settings, reader, gh):
+    mock_opened_pr(gh, reviews=[bot_review()])
+    llm, agent = scripted_review()
+    ctx = run(sample("pull_request.opened.json"), "pull_request", settings, reader, review=agent).context
+    assert ctx.review is None and ctx.review_skipped == "this App already reviewed 0000000" and llm.requests == []
+
+
+@pytest.mark.parametrize("existing", [
+    bot_review(login="someone"),  # a marker in another user's review must not suppress ours
+    bot_review(sha="4" * 40),  # an older commit was reviewed, not this one
+])
+def test_other_reviews_do_not_count(settings, reader, gh, existing):
+    from review_scenarios import review_submit
+
+    mock_opened_pr(gh, reviews=[existing])
+    llm, agent = scripted_review(review_submit())
+    ctx = run(sample("pull_request.opened.json"), "pull_request", settings, reader, review=agent).context
+    assert ctx.review is not None and ctx.review_skipped is None
+
+
+def test_ci_events_and_stale_events_are_not_reviewed(settings, reader, gh):
+    mock_pr(gh)
+    mock_failed_run(gh)
+    llm, agent = scripted_review()
+    ctx = run(sample("workflow_run.completed.failure.json"), "workflow_run", settings, reader, review=agent).context
+    assert ctx.review is None and ctx.review_skipped.startswith("reviews run on pull_request events")
+    assert llm.requests == []
+
+
+def test_stale_pull_request_event_is_not_reviewed(settings, reader, gh):
+    mock_opened_pr(gh, sha="4" * 40)
+    llm, agent = scripted_review()
+    ctx = run(sample("pull_request.opened.json"), "pull_request", settings, reader, review=agent).context
+    assert ctx.review is None and "no longer the PR head" in ctx.review_skipped and llm.requests == []

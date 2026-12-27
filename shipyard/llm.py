@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from shipyard.config import ConfigError
 
@@ -26,6 +26,8 @@ PACKAGE_MODELS_PATH = Path(__file__).resolve().parents[1] / "config" / "models.y
 
 
 class TriageLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     max_tool_calls: int = Field(8, ge=0, le=20)
     max_log_lines: int = Field(200, ge=20)
     max_log_chars: int = Field(12_000, ge=1_000)
@@ -34,12 +36,26 @@ class TriageLimits(BaseModel):
     timeout_seconds: float = Field(60, gt=0)
 
 
+class ReviewLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_tool_calls: int = Field(4, ge=0, le=20)  # read_file calls per chunk
+    chunk_tokens: int = Field(6_000, ge=500)  # estimated diff tokens sent per model call
+    total_tokens: int = Field(40_000, ge=500)  # estimated diff tokens reviewed per PR; the rest is listed as unreviewed
+    max_output_tokens: int = Field(4_000, ge=256)  # max_tokens per call; a truncated answer counts as a failure
+    max_findings_per_chunk: int = Field(15, ge=1, le=50)
+    timeout_seconds: float = Field(90, gt=0)
+
+
 class ModelsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a misspelt section must fail loudly, not be ignored
+
     roles: dict[str, str] = Field(min_length=1)
     # Provider-specific request parameters, keyed by model string and passed to LiteLLM unchanged.
     # They follow the model, so switching a role between providers never sends one provider's options to another.
     model_params: dict[str, dict[str, Any]] = {}
     ci_triage: TriageLimits = TriageLimits()
+    pr_review: ReviewLimits = ReviewLimits()
 
     def model_for(self, role: str, env: dict[str, str] | None = None) -> str:
         """The role's model. `SHIPYARD_MODEL_<ROLE>` (e.g. SHIPYARD_MODEL_CI_TRIAGE) overrides the file."""
@@ -81,12 +97,19 @@ class LLMCall(BaseModel):
     completion_tokens: int | None = None
     total_tokens: int | None = None
     tool_calls: list[str] = []
+    finish_reason: str | None = None
     error: str | None = None
 
 
 class LLMReply(BaseModel):
     content: str | None
     tool_calls: list[dict[str, Any]]  # [{"id", "name", "arguments" (raw JSON string)}]
+    finish_reason: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """The answer hit max_tokens, so its tool arguments may be cut off."""
+        return self.finish_reason in ("length", "max_tokens")
 
     def as_message(self) -> dict[str, Any]:
         """The assistant message to append to the conversation."""
@@ -116,11 +139,14 @@ def call_llm(
     temperature: float | None = None,
     timeout: float = 60,
     extra_params: dict[str, Any] | None = None,
+    max_tokens: int | None = None,
 ) -> tuple[LLMReply, LLMCall]:
     """Call the model once. Raises on provider errors; the caller decides how to degrade."""
     kwargs: dict[str, Any] = {**(extra_params or {}), "model": model, "messages": messages, "timeout": timeout}
     if temperature is not None:
         kwargs["temperature"] = temperature
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
     if tools:
         kwargs["tools"] = tools
         if tool_choice is not None:
@@ -129,7 +155,9 @@ def call_llm(
     response = completion(**kwargs)
     latency_ms = int((time.perf_counter() - started) * 1000)
 
-    message = _get(_get(response, "choices")[0], "message")
+    choice = _get(response, "choices")[0]
+    message = _get(choice, "message")
+    finish_reason = _get(choice, "finish_reason")
     calls = []
     for i, call in enumerate(_get(message, "tool_calls") or []):
         function = _get(call, "function")
@@ -150,9 +178,10 @@ def call_llm(
         completion_tokens=_get(usage, "completion_tokens"),
         total_tokens=_get(usage, "total_tokens"),
         tool_calls=[c["name"] for c in calls],
+        finish_reason=finish_reason,
     )
     log.info(
         "llm %s (%s): %d ms, tokens in=%s out=%s, tools=%s",
         role, model, latency_ms, record.prompt_tokens, record.completion_tokens, record.tool_calls,
     )
-    return LLMReply(content=_get(message, "content"), tool_calls=calls), record
+    return LLMReply(content=_get(message, "content"), tool_calls=calls, finish_reason=finish_reason), record

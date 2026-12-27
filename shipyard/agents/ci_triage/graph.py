@@ -13,7 +13,6 @@ An invalid answer gets one repair attempt; after that, or on any provider error,
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -22,6 +21,7 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from shipyard.agents.common import salvage_leaked_parameters
 from shipyard.agents.ci_triage.actions import category_enabled, min_confidence, propose_actions
 from shipyard.agents.ci_triage.log_reducer import ReducedLog, clean_lines, reduce_log
 from shipyard.agents.ci_triage.prompts import (
@@ -89,47 +89,6 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-# Some models occasionally switch to their own XML tool-call markup inside a JSON string value, e.g.
-# {"root_cause": "...</root_cause>\n<parameter name=\"evidence\">[\"FAIL: ...\"]</parameter>..."}.
-LEAKED_PARAMETER = re.compile(r'</\w+>\s*<parameter name="(\w+)">')
-TRAILING_CLOSE_TAG = re.compile(r"\s*</\w+>\s*$")
-
-
-def _salvage_leaked_parameters(arguments: str) -> TriageOutput | None:
-    """Recover fields the model wrote as markup inside another string field. Deterministic; None if not that case.
-
-    Only adds fields that are missing at the top level and named in the schema; the result is validated as usual.
-    """
-    try:
-        data = json.loads(arguments)
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    known = set(TriageOutput.model_fields)
-    recovered = False
-    for key, value in list(data.items()):
-        if not isinstance(value, str) or not LEAKED_PARAMETER.search(value):
-            continue
-        parts = LEAKED_PARAMETER.split(value)
-        data[key] = parts[0].strip()
-        for name, raw in zip(parts[1::2], parts[2::2]):
-            if name not in known or name in data:
-                continue
-            raw = TRAILING_CLOSE_TAG.sub("", raw).strip()
-            try:
-                data[name] = json.loads(raw)
-            except ValueError:
-                data[name] = raw
-            recovered = True
-    if not recovered:
-        return None
-    try:
-        return TriageOutput.model_validate(data)
-    except ValidationError:
-        return None
-
-
 def _grounded(evidence: str, log_lines: list[str]) -> bool:
     """Evidence must be a substantial piece of one log line, not a word that appears anywhere."""
     return len(evidence.replace(" ", "")) >= 8 and any(evidence in line for line in log_lines)
@@ -184,7 +143,7 @@ def build_triage_graph(deps: TriageDeps):
                 return {"output": TriageOutput.model_validate_json(submit["arguments"]), "messages": messages,
                         "trace": trace, "next": "finalize"}
             except ValidationError as exc:
-                if (salvaged := _salvage_leaked_parameters(submit["arguments"])) is not None:
+                if (salvaged := salvage_leaked_parameters(submit["arguments"], TriageOutput)) is not None:
                     log.info("ci_triage: recovered submit_triage fields the model wrote as markup inside a string")
                     return {"output": salvaged, "messages": messages, "trace": trace, "next": "finalize"}
                 problem = f"invalid submit_triage arguments: {exc.errors(include_url=False)[:3]}"

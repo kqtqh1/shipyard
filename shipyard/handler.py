@@ -3,7 +3,8 @@
 It normalizes the event and gathers everything later steps decide on, using read-only GitHub calls
 only: the PR snapshot, CI runs for the head SHA (failed jobs, first failed step, job log) and the
 policy and labels from the default branch. When a triage agent is passed in, every failed job is
-triaged; the agent only returns proposed actions. Nothing here writes to GitHub.
+triaged; when a review agent is passed in, the PR head is reviewed once, after triage, so code-bug
+handoffs reach the reviewer. Agents only return proposed actions. Nothing here writes to GitHub.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 POLICY_PATH = ".shipyard/policy.yaml"
 LABELS_PATH = ".shipyard/labels.yml"
 FAILED_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
+REVIEW_MARKER = "<!-- shipyard:review sha={sha} -->"  # in every review body; one review per head SHA
 
 
 class ChangedFile(BaseModel):
@@ -87,6 +89,8 @@ class EventContext(BaseModel):
     labels: list[dict[str, Any]] | None
     dry_run: bool
     triage: list[Any] = []  # TriageResult per failed job (typed loosely to keep agents out of this module)
+    review: Any = None  # ReviewResult for the PR head
+    review_skipped: str | None = None
 
 
 class HandleResult(BaseModel):
@@ -106,6 +110,7 @@ def handle_event(
     dry_run: bool = True,
     triage: Callable[..., Any] | None = None,
     triage_max_jobs: int = 3,
+    review: Callable[..., Any] | None = None,
 ) -> HandleResult:
     if not dry_run:
         raise ValueError("live mode is not available yet: Shipyard only runs with dry_run=True")
@@ -162,8 +167,34 @@ def handle_event(
                 context.triage.append(triage(job, run, pr, policy, labels))
             if len(run.failed_jobs) > triage_max_jobs:
                 log.warning("run %s: triaged %d of %d failed jobs", run.id, triage_max_jobs, len(run.failed_jobs))
+    if review is not None:
+        context.review_skipped = review_skip_reason(reader, normalized, pr, stale, settings.bot_login)
+        if context.review_skipped:
+            log.info("PR #%s: skipped review: %s", pr.number, context.review_skipped)
+        else:
+            handoffs = [t.handoff for t in context.triage if getattr(t, "handoff", None)]
+            context.review = review(pr, policy, labels, handoffs)
     log.info("dry-run: gathered context for PR #%s @ %s; no GitHub writes", pr.number, normalized.head_sha[:7])
     return HandleResult(status="processed", delivery_id=delivery_id, context=context)
+
+
+def review_skip_reason(
+    reader: GitHubReader, event: NormalizedEvent, pr: PRSnapshot, stale: bool, bot_login: str | None
+) -> str | None:
+    """Review each head SHA once: on pull_request events, and not when this App already reviewed it."""
+    if stale:
+        return f"the event's commit {event.head_sha[:7]} is no longer the PR head"
+    if event.kind != "pull_request":
+        return "reviews run on pull_request events; CI events only triage"
+    if not bot_login:
+        log.warning("GITHUB_APP_SLUG is not set: cannot tell whether this App already reviewed %s", pr.head_sha[:7])
+    marker = REVIEW_MARKER.format(sha=pr.head_sha)
+    for existing in reader.list_pull_reviews(pr.number):
+        # Only this App's own reviews count: a marker in someone else's review must not suppress ours.
+        if (bot_login and (existing.get("user") or {}).get("login") == bot_login
+                and existing.get("commit_id") == pr.head_sha and marker in (existing.get("body") or "")):
+            return f"this App already reviewed {pr.head_sha[:7]}"
+    return None
 
 
 def fetch_pr_snapshot(reader: GitHubReader, number: int) -> PRSnapshot:

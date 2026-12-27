@@ -10,19 +10,22 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"),
-    re.compile(r"\bgsk_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-    # Provider-style live/test keys with a short prefix, e.g. pvh_live_..., rzp_test_...
-    re.compile(r"\b[a-z]{2,8}_(?:live|test|prod|secret)_[A-Za-z0-9]{12,}\b"),
+# (kind, pattern) for secrets with a recognizable format. Shared with the PR review secret scanner.
+SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")),
+    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    ("github_token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("api_key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b")),
+    ("slack_token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
+    ("api_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    # Provider-style live/test keys with a short prefix, e.g. pvh_live_..., rzp_test_... The random part
+    # must contain a digit, so identifiers such as get_prod_configuration are not keys.
+    ("api_key", re.compile(r"\b[a-z]{2,8}_(?:live|test|prod|secret)_(?=[A-Za-z]*\d)[A-Za-z0-9]{12,}\b")),
 ]
+_PATTERNS: list[re.Pattern[str]] = [p for _, p in SECRET_PATTERNS]
 # key = "value" assignments whose name says it is a secret; only the value is masked.
 _ASSIGNMENT = re.compile(
     r"""(?ix)
@@ -31,7 +34,7 @@ _ASSIGNMENT = re.compile(
     ([^\s"',;\\]{8,})
     """
 )
-_BEARER = re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)")
+BEARER = re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._~+/-]{16,}=*)")
 
 
 def mask(secret: str) -> str:
@@ -45,8 +48,8 @@ def mask(secret: str) -> str:
 
 def find_secrets(text: str) -> list[str]:
     found = [m.group(0) for p in _PATTERNS for m in p.finditer(text)]
-    found += [m.group(3) for m in _ASSIGNMENT.finditer(text) if _looks_secret(m.group(3))]
-    found += [m.group(2) for m in _BEARER.finditer(text)]
+    found += [m.group(3) for m in _ASSIGNMENT.finditer(text) if looks_secret(m.group(3))]
+    found += [m.group(2) for m in BEARER.finditer(text)]
     return list(dict.fromkeys(found))
 
 
@@ -70,7 +73,7 @@ def mask_strings(data: Any, extra: set[str] | frozenset[str] = frozenset()) -> A
     return data
 
 
-def _looks_secret(value: str) -> bool:
+def looks_secret(value: str) -> bool:
     """Mixed letters and digits, not already masked: skips names like `get_secret_name`."""
     if "…" in value or set(value) <= {"*"}:
         return False

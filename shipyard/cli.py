@@ -1,8 +1,9 @@
 """Shipyard command line.
 
-    shipyard run --pr 12 --dry-run              gather context for one PR and triage its failed CI jobs
-    shipyard run --pr 12 --dry-run --json       ... and print everything as JSON
-    shipyard run --pr 12 --dry-run --no-triage  ... without calling the LLM
+    shipyard run --pr 12 --dry-run              gather context, triage failed CI jobs, review the PR head
+    shipyard run --pr 12 --dry-run --json       ... and print everything as JSON (secrets masked)
+    shipyard run --pr 12 --dry-run --no-triage  ... without the CI triage agent
+    shipyard run --pr 12 --dry-run --no-review  ... without the PR review agent
 
 Shipyard currently runs in dry-run only: there is no flag that enables GitHub writes.
 """
@@ -10,6 +11,7 @@ Shipyard currently runs in dry-run only: there is no flag that enables GitHub wr
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 
@@ -18,10 +20,13 @@ from dotenv import load_dotenv
 from pydantic import ValidationError
 
 from shipyard.agents.ci_triage import CITriageAgent, TriageDeps
+from shipyard.agents.pr_review import PRReviewAgent, ReviewDeps
 from shipyard.config import ConfigError, Settings, load_settings, setup_logging
 from shipyard.github import GitHubAppAuth, GitHubError, GitHubReader
 from shipyard.handler import HandleResult, handle_event
 from shipyard.llm import Completion, litellm_completion, load_models_config
+from shipyard.redact import mask_secrets, mask_strings
+from shipyard.security.secrets import secret_values_in
 
 log = logging.getLogger("shipyard.cli")
 
@@ -49,8 +54,19 @@ def build_triage(reader: GitHubReader, completion: Completion = litellm_completi
                                     model_params=config.params_for(model)))
 
 
+def build_review(reader: GitHubReader, completion: Completion = litellm_completion) -> PRReviewAgent:
+    config = load_models_config()
+    model = config.model_for("pr_review")
+    return PRReviewAgent(ReviewDeps(completion=completion, model=model, limits=config.pr_review, reader=reader,
+                                    model_params=config.params_for(model)))
+
+
 def cmd_run(
-    args: argparse.Namespace, settings: Settings, reader: GitHubReader, triage: CITriageAgent | None = None
+    args: argparse.Namespace,
+    settings: Settings,
+    reader: GitHubReader,
+    triage: CITriageAgent | None = None,
+    review: PRReviewAgent | None = None,
 ) -> HandleResult:
     pull = reader.get_pull(args.pr)
     delivery_id = f"cli-pr{args.pr}-{pull['head']['sha'][:12]}"
@@ -63,7 +79,16 @@ def cmd_run(
         dry_run=True,
         triage=triage,
         triage_max_jobs=triage.deps.limits.max_jobs_per_run if triage else 0,
+        review=review,
     )
+
+
+def output_secrets(result: HandleResult) -> set[str]:
+    """Secret values in the PR (patches, diff, description, commits), so printed output can mask them."""
+    if result.context is None:
+        return set()
+    pr = result.context.pr
+    return secret_values_in([pr.diff, pr.body, *(f.patch for f in pr.files), *(c.message for c in pr.commits)])
 
 
 def format_summary(result: HandleResult) -> str:
@@ -110,8 +135,37 @@ def format_summary(result: HandleResult) -> str:
         if t.handoff:
             lines.append(f"    handoff to PR review: {t.handoff.file}:{t.handoff.line or '?'}")
         lines += [f"    note: {note}" for note in t.notes]
+    lines += format_review(ctx)
     lines.append("  no GitHub writes were made (dry-run): actions above are proposals only")
     return "\n".join(lines)
+
+
+def format_review(ctx) -> list[str]:
+    if ctx.review_skipped:
+        return [f"  review skipped: {ctx.review_skipped}"]
+    r = ctx.review
+    if r is None:
+        return []
+    lines = [f"  review of {r.head_sha[:12]}: {r.verdict} via {r.model}, {r.tool_calls_used} tool calls, "
+             f"{sum(c.total_tokens or 0 for c in r.trace)} tokens{'' if r.complete else ', INCOMPLETE'}"]
+    lines += [f"    verdict: {reason}" for reason in r.verdict_reasons]
+    for f in r.findings:
+        where = f"{f.file}:{f.line}" if f.line else f"{f.file} (file-level)"
+        lines.append(f"    [{f.severity}/{f.category}] {where} {f.title}"
+                     f"{' (inline)' if f.inline else ' (in body)'}{' [secret scanner]' if f.source != 'model' else ''}")
+    if r.injection.suspected:
+        lines.append(f"    prompt injection suspected in: {', '.join(sorted({h.source for h in r.injection.hits}))}")
+    for c in r.coverage:
+        if c.status != "reviewed":
+            lines.append(f"    not reviewed: {c.path} ({c.status}{f': {c.detail}' if c.detail else ''})")
+    for action in r.proposed_actions:
+        if action.action == "submit_review" and r.payload:
+            lines.append(f"    proposed submit_review: {r.payload.event} on {r.payload.commit_id[:12]} "
+                         f"with {len(r.payload.comments)} inline comment(s)")
+        else:
+            lines.append(f"    proposed {action.action}: {', '.join(action.labels)}")
+    lines += [f"    note: {note}" for note in r.notes]
+    return lines
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -123,7 +177,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", default=True, help="log instead of writing (currently the only mode)"
     )
     run.add_argument("--json", action="store_true", help="print the full gathered context as JSON")
-    run.add_argument("--no-triage", action="store_true", help="skip the CI triage agent (no LLM calls)")
+    run.add_argument("--no-triage", action="store_true", help="skip the CI triage agent")
+    run.add_argument("--no-review", action="store_true", help="skip the PR review agent")
     return parser
 
 
@@ -141,15 +196,20 @@ def main(
     reader = reader or build_reader(settings)
     try:
         triage = None if args.no_triage else build_triage(reader, completion or litellm_completion)
+        review = None if args.no_review else build_review(reader, completion or litellm_completion)
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
     try:
-        result = cmd_run(args, settings, reader, triage)
+        result = cmd_run(args, settings, reader, triage, review)
     except (GitHubError, ValidationError, httpx.HTTPError) as exc:
         log.error("%s: %s", type(exc).__name__, exc)
         return 1
-    print(result.model_dump_json(indent=2) if args.json else format_summary(result))
+    secrets = output_secrets(result)
+    if args.json:
+        print(json.dumps(mask_strings(result.model_dump(mode="json"), secrets), indent=2, ensure_ascii=False))
+    else:
+        print(mask_secrets(format_summary(result), secrets))
     return 0
 
 

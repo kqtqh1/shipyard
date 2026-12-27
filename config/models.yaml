@@ -22,3 +22,12 @@ ci_triage:
   context_lines: 3         # lines kept around each error
   max_jobs_per_run: 3
   timeout_seconds: 60
+
+# PR review limits. skip_paths, comment caps and blocking severities come from .shipyard/policy.yaml.
+pr_review:
+  max_tool_calls: 4        # read_file calls per chunk
+  chunk_tokens: 6000       # estimated diff tokens per model call; bigger files are split by hunk
+  total_tokens: 40000      # diff tokens reviewed per PR; files beyond it are listed as unreviewed
+  max_output_tokens: 4000  # a truncated answer counts as a failed chunk
+  max_findings_per_chunk: 15
+  timeout_seconds: 90

@@ -45,7 +45,7 @@ LINT_ANSWER = dict(category="lint", confidence=0.9, root_cause="ruff found F401 
 
 def test_run_pr_dry_run_prints_summary_and_only_reads(env, reader, gh, pr_with_failed_ci, capsys):
     llm = ScriptedLLM(submit(**LINT_ANSWER))
-    assert cli.main(["run", "--pr", "3", "--dry-run"], reader=reader, completion=llm) == 0
+    assert cli.main(["run", "--pr", "3", "--dry-run", "--no-review"], reader=reader, completion=llm) == 0
     out = capsys.readouterr().out
     model = load_models_config().model_for("ci_triage")
     assert f"triage of job 'lint': lint (0.90) via {model}, 0 tool calls, 1350 tokens" in out
@@ -66,7 +66,8 @@ def test_run_pr_dry_run_prints_summary_and_only_reads(env, reader, gh, pr_with_f
 
 
 def test_dry_run_is_the_default(env, reader, gh, pr_with_failed_ci, capsys):
-    assert cli.main(["run", "--pr", "3", "--json"], reader=reader, completion=ScriptedLLM(submit(**LINT_ANSWER))) == 0
+    llm = ScriptedLLM(submit(**LINT_ANSWER))
+    assert cli.main(["run", "--pr", "3", "--json", "--no-review"], reader=reader, completion=llm) == 0
     result = json.loads(capsys.readouterr().out)
     (triage,) = result["context"]["triage"]
     assert triage["category"] == "lint" and triage["trace"][0]["total_tokens"] == 1350
@@ -78,14 +79,65 @@ def test_dry_run_is_the_default(env, reader, gh, pr_with_failed_ci, capsys):
 
 def test_no_triage_makes_no_llm_calls(env, reader, gh, pr_with_failed_ci, capsys):
     llm = ScriptedLLM()
-    assert cli.main(["run", "--pr", "3", "--no-triage"], reader=reader, completion=llm) == 0
+    assert cli.main(["run", "--pr", "3", "--no-triage", "--no-review"], reader=reader, completion=llm) == 0
     assert llm.requests == [] and "triage of job" not in capsys.readouterr().out
 
 
 def test_llm_failure_is_reported_not_fatal(env, reader, gh, pr_with_failed_ci, capsys):
-    assert cli.main(["run", "--pr", "3"], reader=reader, completion=ScriptedLLM(ConnectionError("down"))) == 0
+    llm = ScriptedLLM(ConnectionError("down"), ConnectionError("down"))
+    assert cli.main(["run", "--pr", "3"], reader=reader, completion=llm) == 0
     out = capsys.readouterr().out
     assert "unknown (0.00, not acted on)" in out and "LLM call failed: ConnectionError: down" in out
+    assert "review of 333333333333: comment" in out and "not reviewed: app/fees.py (failed" in out
+
+
+# --- PR review ------------------------------------------------------------------------------
+
+def test_review_runs_after_triage_and_gets_the_code_bug_handoff(env, reader, gh, capsys):
+    from review_scenarios import review_submit
+
+    mock_pr(gh)
+    gh.get(repo_path("/actions/runs"), params={"head_sha": SHA}).respond(
+        200, json={"workflow_runs": [{"id": 8, "name": "CI", "status": "completed", "conclusion": "failure",
+                                      "run_attempt": 1}]})
+    gh.get(repo_path("/actions/runs/8/attempts/1/jobs")).respond(
+        200, json={"jobs": [{"id": 80, "name": "test", "conclusion": "failure",
+                             "steps": [{"number": 4, "name": "Run tests", "conclusion": "failure"}]}]})
+    gh.get(repo_path("/actions/jobs/80/logs")).respond(
+        200, text="FAILED tests/test_fees.py::test_fee - assert 235 == 236\n1 failed, 9 passed\n")
+
+    bug = {"file": "app/fees.py", "line": 10, "code": "    return int(amount * rate)", "severity": "high",
+           "category": "correctness", "title": "int() truncates fees", "explanation": "int() drops the fraction."}
+    triage = submit(category="code_bug", confidence=0.9, root_cause="fee truncated", evidence=["assert 235 == 236"],
+                    suspected_file="app/fees.py", suspected_line=10, suggested_fix="round half up")
+    llm = ScriptedLLM(triage, review_submit([bug]))
+    assert cli.main(["run", "--pr", "3"], reader=reader, completion=llm) == 0
+    out = capsys.readouterr().out
+    model = load_models_config().model_for("pr_review")
+    assert llm.requests[1]["model"] == model
+    assert "<untrusted_ci_handoff>" in llm.requests[1]["messages"][1]["content"]
+    assert f"review of 333333333333: request_changes via {model}" in out
+    assert "[high/correctness] app/fees.py:10 int() truncates fees (inline)" in out
+    assert "proposed submit_review: REQUEST_CHANGES on 333333333333 with 1 inline comment(s)" in out
+    assert [c.request.method for c in gh.calls if c.request.method != "GET"] == ["POST"]  # token mint only
+
+
+def test_json_and_summary_mask_secrets_found_in_the_pr(env, reader, gh, capsys):
+    from review_scenarios import review_submit
+
+    secret = "Zq81mWk2Lp0Rt7Vx"  # no provider pattern: only the scanner's quoted-assignment rule finds it
+    patch = f'@@ -0,0 +1,2 @@\n+import os\n+DB_PASSWORD = "{secret}"'
+    mock_pr(gh, files=[{"filename": "app/db.py", "status": "added", "additions": 2, "deletions": 0, "patch": patch}])
+    gh.get(repo_path("/actions/runs"), params={"head_sha": SHA}).respond(200, json={"workflow_runs": []})
+    for flag in ("--json", None):
+        llm = ScriptedLLM(review_submit())
+        assert cli.main(["run", "--pr", "3", "--no-triage", *([flag] if flag else [])], reader=reader,
+                        completion=llm) == 0
+        out = capsys.readouterr().out
+        assert secret not in out and secret not in json.dumps(llm.requests)
+        if flag:
+            assert 'DB_PASSWORD = \\"Zq81…Vx\\"' in out  # the patch inside the JSON output
+    assert "[critical/security] app/db.py:2" in out and "[secret scanner]" in out
 
 
 def test_missing_configuration_exits_2(monkeypatch, tmp_path, capsys):

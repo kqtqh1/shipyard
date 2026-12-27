@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from shipyard.agents.pr_review.diff_mapper import number_patch
 from shipyard.github.errors import GitHubError
 from shipyard.github.reader import GitHubReader
 from shipyard.handler import ChangedFile
@@ -22,28 +23,7 @@ log = logging.getLogger(__name__)
 MAX_TOOL_OUTPUT = 6_000
 MAX_FILE_LINES = 120
 MAX_SEARCH_RESULTS = 20
-HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SAFE_PATH = re.compile(r"^[A-Za-z0-9_.\-/ ]{1,300}$")
-
-
-def number_patch(patch: str) -> str:
-    """Show a unified-diff patch with new-file line numbers, so the model never has to count."""
-    out, new_line = [], None
-    for line in patch.splitlines():
-        if m := HUNK.match(line):
-            new_line = int(m.group(1))
-            out.append(line)
-        elif new_line is None or line.startswith("\\"):
-            continue
-        elif line.startswith("+"):
-            out.append(f"+ {new_line:>5} | {line[1:]}")
-            new_line += 1
-        elif line.startswith("-"):
-            out.append(f"- {'':>5} | {line[1:]}")
-        else:
-            out.append(f"  {new_line:>5} | {line[1:]}")
-            new_line += 1
-    return "\n".join(out)
 
 
 def _cap(text: str, limit: int = MAX_TOOL_OUTPUT) -> str:

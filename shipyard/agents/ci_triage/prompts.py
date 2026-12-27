@@ -8,11 +8,11 @@ The model only classifies; actions are chosen by code afterwards.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import PurePosixPath
 from typing import Any
 
 from shipyard.agents.ci_triage.log_reducer import ReducedLog
+from shipyard.agents.common import escape_untrusted, is_test_path  # noqa: F401 (re-exported)
 from shipyard.handler import ChangedFile
 
 SYSTEM_PROMPT = """\
@@ -48,16 +48,7 @@ Rules:
 7. Finish by calling submit_triage exactly once. Do not answer in plain text.
 """
 
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$")
-
-
-def is_test_path(path: str) -> bool:
-    return bool(TEST_PATH.search(path))
-
-
-def _escape(text: str) -> str:
-    """Stop data from closing its own block early."""
-    return text.replace("</untrusted", "<\\/untrusted")
+_escape = escape_untrusted
 
 
 def _test_file_status(test: str, status: dict[str, str]) -> str:
