@@ -1,6 +1,6 @@
 """The one Shipyard summary comment per PR, rendered by code from stored results.
 
-The executor (later) finds the existing comment by `SUMMARY_MARKER` *and* the App's login and edits it;
+The executor finds the existing comment by `SUMMARY_MARKER` *and* the App's login and edits it;
 this module only produces the text. Text that came from the PR or a model is neutralized: `@mentions`
 can't ping anyone and HTML comments can't hide content or fake the marker.
 """
@@ -55,8 +55,12 @@ def render_summary(
     merge: dict[str, Any],
     stale_notes: list[str],
     policy_problem: str | None,
+    merge_decision: dict[str, Any] | None = None,
 ) -> str:
-    """`merge` is {"proposed": bool, "waiting_for": [...], "blocked_because": [...]}."""
+    """`merge` is {"proposed": bool, "waiting_for": [...], "blocked_because": [...]}.
+
+    `merge_decision` is the policy engine's decision for merging the head ({outcome, rule_id, reasons,
+    labels}), or None when it was not evaluated."""
     lines = [SUMMARY_MARKER, f"### Shipyard: PR #{pr} at `{head_sha[:12]}`", "", "| | |", "|---|---|",
              f"| CI | {_ci_line(ci)} |"]
     for t in triage:
@@ -68,22 +72,37 @@ def render_summary(
         lines.append(f"| Prompt injection | **suspected** in {', '.join(neutralize(w, 40) for w in injection_where)} |")
     else:
         lines.append("| Prompt injection | none found |")
-    if merge["proposed"]:
+    if merge["proposed"] and merge_decision is not None:
+        merge_line = {"ALLOW": "allowed: Shipyard merges this commit",
+                      "NEEDS_APPROVAL": "queued for human approval",
+                      "BLOCK": "blocked: Shipyard will not merge this commit"}[merge_decision["outcome"]]
+        merge_line += f" (`{merge_decision['rule_id']}`: {neutralize('; '.join(merge_decision['reasons']), 200)})"
+    elif merge["proposed"]:
         merge_line = "proposed for this commit; the policy engine decides whether it is allowed"
     elif merge["blocked_because"]:
         merge_line = "not proposed: " + "; ".join(merge["blocked_because"])
     else:
         merge_line = "waiting for " + " and ".join(merge["waiting_for"])
     lines.append(f"| Merge | {merge_line} |")
-    lines.append(f"| Policy | {neutralize(policy_problem, 200) if policy_problem else 'not evaluated yet'} |")
-    lines += ["", f"**What a human needs to do:** {' '.join(human_todo(ci, triage, review, injection_suspected, merge))}"]
+    if policy_problem:
+        policy_line = f"{neutralize(policy_problem, 200)}; only comments are written"
+    elif merge_decision is None:
+        policy_line = "not evaluated yet"
+    else:
+        policy_line = f"`policy.yaml` from main; merge rule `{merge_decision['rule_id']}` ({merge_decision['outcome']})"
+        if merge_decision["labels"]:
+            policy_line += "; labels " + ", ".join(f"`{label}`" for label in merge_decision["labels"])
+    lines.append(f"| Policy | {policy_line} |")
+    todo = human_todo(ci, triage, review, injection_suspected, merge, merge_decision)
+    lines += ["", f"**What a human needs to do:** {' '.join(todo)}"]
     if stale_notes:
         lines += ["", *[f"_{note}_" for note in stale_notes]]
     return "\n".join(lines)
 
 
 def human_todo(ci: CIStatus, triage: list[dict[str, Any]], review: dict[str, Any] | None,
-               injection_suspected: bool, merge: dict[str, Any]) -> list[str]:
+               injection_suspected: bool, merge: dict[str, Any],
+               merge_decision: dict[str, Any] | None = None) -> list[str]:
     todo: list[str] = []
     fixes: list[str] = []  # combined into one "Fix ..., then push." sentence
     if injection_suspected:
@@ -105,6 +124,16 @@ def human_todo(ci: CIStatus, triage: list[dict[str, Any]], review: dict[str, Any
             todo.append("Review the files Shipyard could not review.")
     if fixes:
         todo.append(f"Fix {' and '.join(fixes)}, then push.")
+    rule = merge_decision["rule_id"] if merge_decision else None
+    if rule == "MERGE-T2-PROTECTED-PATH" or (merge_decision and "protected-path" in merge_decision["labels"]):
+        todo.append("This PR touches a protected path: Shipyard never merges it; a maintainer decides.")
+    if merge["proposed"] and merge_decision is not None and not todo:
+        if merge_decision["outcome"] == "NEEDS_APPROVAL":
+            todo.append("Approve or reject the merge in Shipyard's approval queue.")
+        elif merge_decision["outcome"] == "ALLOW":
+            todo.append("Nothing: Shipyard merges this commit (Tier 0).")
+        else:
+            todo.append(f"Nothing Shipyard can do: the merge is blocked by `{rule}`.")
     if merge["proposed"] and not todo:
         todo.append("Nothing yet: you may be asked to approve the merge.")
     if not todo:

@@ -1,8 +1,8 @@
 """Supervisor: a LangGraph StateGraph that coordinates CI triage and PR review per commit.
 
-    record ──► triage? ──► decide ──► review? ──► gate ──► summarize
-      │                                                     ▲
-      └──────────────── duplicate delivery ─────────────────┘
+    record ──► triage? ──► decide ──► review? ──► gate ──► policy ──► summarize ──► execute
+      │                                                       ▲
+      └──────────────────── duplicate delivery ───────────────┘
 
 Routing is plain code (`route_after_record`, `review_reason`), never a model call:
 
@@ -19,8 +19,9 @@ current: every row for another SHA becomes stale, so a new push invalidates the 
 pending approval, and a late event for an old commit can never mark the new one stale.
 
 A merge is proposed only when a stored review and green CI exist for the same SHA, in whichever order
-they arrived. The verdict and injection flag travel with the proposal: the policy engine (later)
-decides; this graph never blocks or allows anything itself.
+they arrived. `policy` runs the pure policy engine over this event's proposals for the summary; the
+binding decision is made again by the executor (`execute`), on facts fetched fresh from GitHub right
+before it writes. This graph never writes to GitHub itself.
 """
 
 from __future__ import annotations
@@ -35,13 +36,16 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from shipyard.agents.pr_review.diff_mapper import map_file
-from shipyard.agents.pr_review.policy import load_review_policy
 from shipyard.config import Settings
 from shipyard.github.reader import GitHubReader
 from shipyard.graph.ci import CIStatus, ci_status
 from shipyard.graph.store import Store
 from shipyard.graph.summary import SUMMARY_MARKER, render_summary
 from shipyard.handler import REVIEW_MARKER, EventContext, FailedJob
+from shipyard.policy.engine import ActionRequest
+from shipyard.policy.engine import decide as policy_decide
+from shipyard.policy.facts import build_facts
+from shipyard.policy.schema import load_labels, load_policy
 from shipyard.redact import mask_strings
 from shipyard.security.injection import InjectionHit, InjectionReport, scan_pull_request
 from shipyard.security.secrets import secret_values_in
@@ -63,7 +67,7 @@ class Proposal(BaseModel):
     body: str | None = None
     run_id: int | None = None
     review: dict[str, Any] | None = None  # ReviewPayload for submit_review
-    merge: dict[str, Any] | None = None  # {sha, method, review_revision, verdict, injection_suspected}
+    merge: dict[str, Any] | None = None  # {sha, method, review_revision, verdict, ...}: shown, never decided on
     reason: str
     new: bool = True  # False when the same proposal was already stored by an earlier event
 
@@ -93,7 +97,9 @@ class SupervisorResult(BaseModel):
     handoffs: list[dict[str, Any]] = []
     injection: InjectionReport
     proposals: list[Proposal] = []
-    policy_decisions: list[Any] = []  # filled by the policy engine (later)
+    policy_decisions: list[dict[str, Any]] = []  # decide() on this event's proposals, for display
+    merge_decision: dict[str, Any] | None = None  # decide() on merging the head, whether proposed or not
+    executions: list[Any] = []  # ExecutionRecord per action the executor handled (empty without an executor)
     summary: str
     trace: list[StepTrace] = []
     notes: list[str] = []
@@ -114,6 +120,9 @@ class SupervisorState(TypedDict, total=False):
     review_reason: str | None
     llm_ran: bool
     proposals: list[Proposal]
+    policy_decisions: list[dict[str, Any]]
+    merge_decision: dict[str, Any] | None
+    executions: list[Any]
     summary: str
     route: list[str]
     trace: list[StepTrace]
@@ -129,6 +138,7 @@ class SupervisorDeps:
     review: Callable[..., Any] | None = None
     triage_max_jobs: int = 3
     fresh: bool = False  # ignore cached triage/review results and seen deliveries (prompt or model comparisons)
+    executor: Any = None  # shipyard.actions.Executor; None: proposals and decisions only, nothing executed
 
 
 def _key(repo: str, pr: int, sha: str, *parts: object) -> str:
@@ -211,6 +221,7 @@ def build_supervisor(deps: SupervisorDeps):
         return {"secrets": secrets, "duplicate": duplicate, "head_sha": pr.head_sha, "stale": ctx.stale,
                 "invalidated": invalidated, "injection": injection_scan(ctx), "triage_jobs": jobs, "triage": [],
                 "review": None, "review_reason": None, "llm_ran": False, "proposals": [], "notes": notes,
+                "policy_decisions": [], "merge_decision": None, "executions": [],
                 "route": ["record"], "trace": [_trace("record", started)]}
 
     def triage(state: SupervisorState) -> SupervisorState:
@@ -268,6 +279,30 @@ def build_supervisor(deps: SupervisorDeps):
         return {"stale": stale, "invalidated": invalidated, "proposals": proposals, "notes": notes,
                 "route": [*state["route"], "gate"], "trace": [*state["trace"], _trace("gate", started)]}
 
+    def policy(state: SupervisorState) -> SupervisorState:
+        """Deterministic: what the policy engine says about this event's proposals (display only)."""
+        started = time.monotonic()
+        ctx = state["ctx"]
+        pr = ctx.pr
+        loaded, labels = load_policy(ctx.policy, ctx.policy_error), load_labels(ctx.labels, ctx.labels_error)
+        decisions: list[dict[str, Any]] = []
+        # ctx.pr is the live PR (also for an event about an old commit), so this describes the head.
+        facts = build_facts(repo=repo, pr=pr, ci_rows=store.ci_runs(repo, pr.head_sha),
+                            stored_review=store.review_for(repo, pr.number, pr.head_sha),
+                            stored_triage=store.triage_for(repo, pr.number, pr.head_sha),
+                            known_labels=labels.names, labels_problem=labels.problem,
+                            failed_jobs={r.id: [j.id for j in r.failed_jobs] for r in ctx.ci_runs
+                                         if r.jobs_fetched and r.head_sha in (None, pr.head_sha)})
+        for p in state["proposals"]:
+            request = ActionRequest(action=p.action, sha=p.merge["sha"] if p.merge else p.head_sha,
+                                    labels=p.labels, run_id=p.run_id, review_event=(p.review or {}).get("event"))
+            d = policy_decide(request, facts, loaded.policy, loaded.problem)
+            decisions.append({"key": p.key, "action": p.action, **d.model_dump()})
+        merge = policy_decide(ActionRequest(action="merge", sha=pr.head_sha), facts, loaded.policy, loaded.problem)
+        merge_decision = merge.model_dump()
+        return {"policy_decisions": decisions, "merge_decision": merge_decision,
+                "route": [*state["route"], "policy"], "trace": [*state["trace"], _trace("policy", started)]}
+
     def summarize(state: SupervisorState) -> SupervisorState:
         started = time.monotonic()
         ctx = state["ctx"]
@@ -280,12 +315,13 @@ def build_supervisor(deps: SupervisorDeps):
         if state["invalidated"]:
             stale_notes.append("A new push superseded earlier commits: their review, CI triage and pending "
                                "approvals are stale and will not be acted on.")
-        _, problem = load_review_policy(ctx.policy)
+        problem = load_policy(ctx.policy, ctx.policy_error).problem
         body = render_summary(
             pr=pr.number, head_sha=head, ci=ci_status(head, store.ci_runs(repo, head)),
             triage=store.triage_for(repo, pr.number, head), review=stored_review,
             injection_suspected=injection.suspected, injection_where=sorted({h.where for h in injection.hits}),
-            merge=merge, stale_notes=stale_notes, policy_problem=problem)
+            merge=merge, stale_notes=stale_notes, policy_problem=problem,
+            merge_decision=state.get("merge_decision") if head == pr.head_sha else None)
         body = mask_strings(body, state["secrets"])
         proposals = list(state["proposals"])
         if not state["duplicate"]:
@@ -300,15 +336,28 @@ def build_supervisor(deps: SupervisorDeps):
         return {"summary": body, "proposals": proposals, "route": [*state["route"], "summarize"],
                 "trace": [*state["trace"], _trace("summarize", started)]}
 
+    def execute(state: SupervisorState) -> SupervisorState:
+        """The executor decides again on fresh GitHub facts and acts (or, in dry run, logs the requests)."""
+        started = time.monotonic()
+        if state["ctx"].dry_run and deps.executor.mode != "dry_run":
+            raise ValueError("a dry-run event must not reach a live executor: build it with dry_run=True")
+        records = deps.executor.run(state["ctx"].pr.number, state["delivery_id"])
+        return {"executions": records, "route": [*state["route"], "execute"],
+                "trace": [*state["trace"], _trace("execute", started)]}
+
     # -- routing (plain code) ---------------------------------------------------------------------
 
     def route_after_record(state: SupervisorState) -> str:
         if state["duplicate"]:
-            return "summarize"
+            return "policy"
         return "triage" if state["triage_jobs"] else "decide"
 
     def route_after_decide(state: SupervisorState) -> str:
         return "review" if state["review_reason"] else "gate"
+
+    def route_after_summarize(state: SupervisorState) -> str:
+        # Not for a duplicate delivery: it was executed (and finished) the first time.
+        return "execute" if deps.executor is not None and not state["duplicate"] else END
 
     def review_reason(state: SupervisorState) -> str | None:
         ctx = state["ctx"]
@@ -401,9 +450,10 @@ def build_supervisor(deps: SupervisorDeps):
             blocked.append("CI is not green")
         if stored is None:
             waiting.append("a review")
-        rules, problem = load_review_policy(ctx.policy)
+        loaded = load_policy(ctx.policy, ctx.policy_error)
+        rules = loaded.policy
         if rules is None:
-            blocked.append(problem)
+            blocked.append(loaded.problem)
         elif "merge" not in rules.actions.allowed:
             blocked.append("merge is not in actions.allowed")
         if pr.state != "open":
@@ -412,8 +462,7 @@ def build_supervisor(deps: SupervisorDeps):
         if not view["proposed"]:
             return view, None
         injection = combined_injection(state, stored)
-        merge_rules = ctx.policy.get("merge")  # validated by the policy engine (later); may be anything here
-        payload = {"sha": sha, "method": merge_rules.get("method") if isinstance(merge_rules, dict) else None,
+        payload = {"sha": sha, "method": rules.merge.method,
                    "review_revision": stored["revision"], "verdict": stored["result"]["verdict"],
                    "review_complete": stored["complete"], "injection_suspected": injection.suspected,
                    "ci": [w.model_dump() for w in ci.workflows]}
@@ -448,14 +497,18 @@ def build_supervisor(deps: SupervisorDeps):
     graph.add_node("decide", decide)
     graph.add_node("review", review)
     graph.add_node("gate", gate)
+    graph.add_node("policy", policy)
     graph.add_node("summarize", summarize)
+    graph.add_node("execute", execute)
     graph.add_edge(START, "record")
-    graph.add_conditional_edges("record", route_after_record, ["triage", "decide", "summarize"])
+    graph.add_conditional_edges("record", route_after_record, ["triage", "decide", "policy"])
     graph.add_edge("triage", "decide")
     graph.add_conditional_edges("decide", route_after_decide, ["review", "gate"])
     graph.add_edge("review", "gate")
-    graph.add_edge("gate", "summarize")
-    graph.add_edge("summarize", END)
+    graph.add_edge("gate", "policy")
+    graph.add_edge("policy", "summarize")
+    graph.add_conditional_edges("summarize", route_after_summarize, ["execute", END])
+    graph.add_edge("execute", END)
     return graph.compile()
 
 
@@ -476,10 +529,14 @@ class Supervisor:
             current_review=self.deps.store.review_for(self.deps.settings.target_repo, ctx.pr.number, state["head_sha"]),
             handoffs=[h for t in self.deps.store.triage_for(self.deps.settings.target_repo, ctx.pr.number,
                                                               state["head_sha"]) if (h := t.get("handoff"))],
-            injection=state["injection"], proposals=state["proposals"], summary=state["summary"],
+            injection=state["injection"], proposals=state["proposals"],
+            policy_decisions=state.get("policy_decisions", []), merge_decision=state.get("merge_decision"),
+            executions=state.get("executions", []), summary=state["summary"],
             trace=state["trace"], notes=state["notes"])
         if not result.duplicate:
             self.deps.store.finish_event(ctx.event.delivery_id, {
                 "route": result.route, "head_sha": result.head_sha, "stale": result.stale,
-                "proposals": [p.key for p in result.proposals], "notes": result.notes})
+                "proposals": [p.key for p in result.proposals], "notes": result.notes,
+                "executions": [{"action": e.action, "rule_id": e.rule_id, "status": e.status}
+                               for e in result.executions]})
         return result

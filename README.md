@@ -3,25 +3,28 @@
 Shipyard is a multi-agent DevOps system for GitHub. It triages failing CI runs, reviews pull requests
 with inline comments, and acts on GitHub only through a deterministic policy engine.
 
-> **Status: foundation, CI Triage agent, PR Review agent and supervisor.** The current build:
+> **Status: foundation, CI Triage agent, PR Review agent, supervisor, policy engine and action
+> executor.** The current build:
 > - authenticates as a GitHub App;
 > - reads PR and CI data from the target repository;
 > - normalizes `pull_request` and `workflow_run` events;
 > - routes each event through a LangGraph supervisor that runs the CI Triage and PR Review agents and
 >   keeps their results per commit in SQLite;
 > - proposes a merge once a review and green CI exist for the same commit;
-> - writes the text of the PR summary comment;
-> - runs `shipyard run --pr N --dry-run`.
+> - decides every proposed action with a pure policy engine (`ALLOW`, `NEEDS_APPROVAL`, `BLOCK`);
+> - executes through the only GitHub writer, with idempotency keys and a human approval queue;
+> - runs `shipyard run --pr N --dry-run` and `shipyard approvals / approve / reject`.
 >
-> It makes **no write calls to GitHub**: proposed actions, the review payload and the summary are
-> printed, never executed. The policy engine, the action executor, webhooks and the dashboard come later.
+> It **runs in dry-run only**: the executor logs every write request (method, path, masked body)
+> instead of sending it. Live writes are implemented and tested against mocked GitHub, but no flag
+> enables them yet. Webhooks and the dashboard come later.
 
 ## Layout
 
 ```
 shipyard/                    # this repo
 ├── shipyard/
-│   ├── cli.py               # `shipyard run --pr N --dry-run`
+│   ├── cli.py               # `shipyard run --pr N --dry-run`, `approvals`, `approve`, `reject`
 │   ├── config.py            # settings from env, secret-masking log filter
 │   ├── handler.py           # handle_event(): the one entry point for CLI, replay and webhooks
 │   ├── graph/
@@ -29,6 +32,13 @@ shipyard/                    # this repo
 │   │   ├── store.py         # SQLite shared state per (repo, PR, head SHA), staleness
 │   │   ├── ci.py            # CI status of one commit across workflows and attempts
 │   │   └── summary.py       # the one PR summary comment, rendered by code
+│   ├── policy/
+│   │   ├── schema.py        # policy.yaml and labels.yml from main, validated against the kit's exact schema
+│   │   ├── facts.py         # facts from GitHub (files, lines, head, CI, attempts) + stored review/triage
+│   │   ├── engine.py        # decide(action, facts, policy): pure; the 8 merge rules and every other rule
+│   │   └── output_filter.py # masks secrets in every string written to GitHub, refuses what's left
+│   ├── actions/
+│   │   └── executor.py      # the only writer's only user: decide, act, idempotency, approvals, dry run
 │   ├── llm.py               # models.yaml loader, one LiteLLM call with token/latency tracing
 │   ├── redact.py            # regex secret masking (logs, LLM input, agent output)
 │   ├── globs.py             # skip_paths matching (`**` recursive, `*` within one folder)
@@ -54,6 +64,7 @@ shipyard/                    # this repo
 │   ├── github/
 │   │   ├── auth.py          # App JWT -> installation token (read-only, one repo), cached and renewed
 │   │   ├── reader.py        # read-only REST client (GET only, target repo only)
+│   │   ├── writer.py        # the six write actions only; imported by shipyard/actions/ alone
 │   │   └── errors.py
 │   └── events/
 │       ├── models.py        # Pydantic payload schemas + NormalizedEvent
@@ -107,19 +118,20 @@ The permissions follow the assignment's least-privilege set:
 
 | Permission | Access | Why |
 |---|---|---|
-| Pull requests | Read & write | Read PRs, files and diffs. Later: reviews, inline comments, merges |
-| Contents | Read & write | Read code, `.shipyard/policy.yaml` and `labels.yml` from `main`. Later: merge |
-| Issues | Read & write | Later: labels and the summary comment (PR comments use the Issues API) |
-| Actions | Read & write | Read runs, jobs, steps and logs. Later: re-run a flaky job once |
+| Pull requests | Read & write | Read PRs, files and diffs. Write: reviews with inline comments, PR comments, labels |
+| Contents | Read & write | Read code, `.shipyard/policy.yaml` and `labels.yml` from `main`. Write: merge |
+| Issues | Read & write | PR comments and labels use the Issues API |
+| Actions | Read & write | Read runs, jobs, steps and logs. Write: re-run a flaky job once |
 | Checks | Read | Read check results for the head commit |
 | Metadata | Read | Mandatory for every App |
 | Workflows | **No access** | Shipyard can never change CI, even if it is fooled |
 | Administration | **No access** | Shipyard can never change repository settings |
 
-**The token used now is narrower than the App.** Each installation token is requested with
-`repositories: [<target repo>]` and read-only permissions for pull requests, contents, actions,
-checks and metadata. As a result, GitHub refuses any write made with this token, and refuses any
-access to another repository.
+**Tokens are narrower than the App.** Each installation token is requested with
+`repositories: [<target repo>]`. The reader's token has read-only permissions for pull requests,
+contents, actions, checks and metadata, so GitHub refuses any write made with it. The writer mints
+one token per action with just that action's permissions (`writer.py`); `contents: write` is only
+requested for a merge.
 
 ## Target repository
 
@@ -177,10 +189,17 @@ shipyard run --pr 12 --dry-run --db x.db    # another SQLite state file
 shipyard run --pr 12 --dry-run --no-triage  # skip the CI triage agent
 shipyard run --pr 12 --dry-run --no-review  # skip the PR review agent
 shipyard run --pr 12 --dry-run --no-triage --no-review  # gather only, no LLM calls
+
+shipyard approvals [--pr 12] [--all]        # merges waiting for a human (--all: decided and stale ones too)
+shipyard approve 3 --by alice --dry-run     # approve queued merge #3: re-checks head SHA, CI and policy first
+shipyard reject 3 --by alice --reason "..." # reject queued merge #3 (it is never queued again for that commit)
 ```
 
 Run `shipyard` from the repo root: it reads `.env` from the current directory only.
-Dry-run is the default and currently the only mode. `handle_event(..., dry_run=False)` raises an error.
+Dry-run is the default and currently the only mode. `handle_event(..., dry_run=False)` raises an error,
+and the CLI builds the executor with a dry-run writer: every write is logged as
+`executor: merge ALLOW/MERGE-T0-AUTO -> dry_run: would PUT /repos/<repo>/pulls/12/merge`.
+A dry-run event can never reach a live executor: the supervisor refuses the combination.
 
 `run --pr N` builds a `pull_request` event and calls `handle_event()`, which is the same path that
 webhooks and `shipyard replay` will use later. `handle_event()` makes only read-only calls. In order,
@@ -207,9 +226,9 @@ only, so still don't paste `--json` output anywhere public.
 ## Supervisor
 
 ```
-record ──► triage? ──► decide ──► review? ──► gate ──► summarize
-  │                                                     ▲
-  └──────────────── duplicate delivery ─────────────────┘
+record ──► triage? ──► decide ──► review? ──► gate ──► policy ──► summarize ──► execute
+  │                                                       ▲
+  └──────────────────── duplicate delivery ───────────────┘
 ```
 
 The supervisor (`graph/supervisor.py`) is a LangGraph `StateGraph`. The two agents are their own
@@ -221,14 +240,15 @@ compiled subgraphs, called from its nodes. Routing is plain code:
 | `workflow_run` failed | Triage the event's failed jobs (not other workflows', not an older attempt). Review only when triage hands off a `code_bug` |
 | `workflow_run` green | No model call. Re-check whether a merge can be proposed |
 | Event for an old SHA | Record its CI runs under that SHA. Nothing else |
-| Delivery seen before | Nothing new. The summary comes from stored state |
+| Delivery seen before | Nothing new. The summary comes from stored state; nothing is executed again |
 
 **Shared state.** SQLite (`graph/store.py`) holds, per `(repo, PR, head SHA)`:
 - CI runs, kept per run attempt;
 - triage results, per job attempt;
 - reviews, per revision;
 - proposals, unique per key;
-- pending approvals;
+- approvals, with who decided, when and why;
+- policy decisions (audit trail) and executions (idempotency keys, per mode);
 - model calls, with role, model, tokens, latency and error per call.
 
 Only masked agent output is stored, never patches, logs or PR descriptions. Proposals are marked
@@ -259,8 +279,8 @@ test and error.
   arrived last. Green means the latest attempt of every workflow on that SHA succeeded. A workflow
   that concluded `skipped` or `neutral` ran no checks and is left out.
 - The PR must also be open, and the policy must be valid and allow `merge`.
-- The proposal carries the SHA, the review verdict and the injection flag. It is proposed whatever
-  the verdict: the policy engine (later) decides, the supervisor never allows or blocks.
+- The proposal carries the SHA, the review verdict and the injection flag for display. It is proposed
+  whatever the verdict: the policy engine decides from its own facts, never from the payload.
 - The injection check runs again on every event, because a description can be edited after the review.
 - A proposal follows its facts. If a re-run fails, the merge proposal is withdrawn. If CI turns green
   again, it comes back. If the facts change (an edited description, a new review revision), the
@@ -273,15 +293,123 @@ test and error.
 - the review verdict;
 - prompt injection;
 - the merge state;
-- the policy result ("not evaluated yet" until the policy engine exists);
+- the policy result: the merge rule that applies to the head and the labels it asks for;
 - what a human needs to do.
 
 Text from the PR or a model can't `@mention` anyone or open an HTML comment. The supervisor proposes
-`update_summary_comment` with the text; the executor (later) finds the comment by marker and bot
-login, and edits it.
+`update_summary_comment` with the text; the executor finds the comment by marker **and** the App's
+login (anyone can type the marker), and edits it, or creates it when there is none.
 
 **Tracking.** The result carries a trace per node (latency, model calls, models, tokens), and every
 model call is stored in `agent_runs` with its delivery ID and commit SHA.
+
+**Policy and execute.** `policy` runs `decide()` on this event's proposals and on merging the head,
+for the summary and the CLI. `execute` hands the PR to the executor, which decides again on facts
+fetched fresh from GitHub and acts. It runs before the event is marked finished, so if it fails the
+redelivered event is processed again (idempotency keys stop repeats).
+
+## Policy engine and action executor
+
+The LLM proposes, code decides. No agent holds a write tool; the code that writes never reads prose.
+
+```
+proposals (SQLite) ──► facts from GitHub ──► decide() ──► ALLOW ──────────► GitHubWriter (only writer)
+                       policy from main                  NEEDS_APPROVAL ──► approval queue ──► human ──► re-check ──► merge
+                                                         BLOCK ───────────► recorded, nothing written
+```
+
+**Policy from `main`** (`policy/schema.py`). `.shipyard/policy.yaml` and `labels.yml` are read from
+the default branch, never from the PR, and validated against the kit's schema: unknown keys are
+errors; `require_ci` must be `success` and `require_review_verdict` `approve` (a policy can't loosen
+rules 2 and 4); actions must be the kit's six write ids and six forbidden ids. If the policy can't
+be read, parsed or validated, every write except comments is blocked. If `labels.yml` can't, every
+label is blocked.
+
+**Facts** (`policy/facts.py`) come from GitHub: changed files (with a rename's old path), line
+counts, head SHA, PR state, CI of the head SHA, each run's attempt counter, and a fresh injection
+scan. Only the review verdict (computed by code from severities) and triage categories come from the
+store. Model output can only add injection hits, never remove them.
+
+**`decide(action, facts, policy)`** (`policy/engine.py`) is a pure function returning `ALLOW`,
+`NEEDS_APPROVAL` or `BLOCK` with a rule ID and reasons. Every action first passes
+`ACTION-FORBIDDEN`, `ACTION-UNKNOWN`, `POLICY-INVALID`, `ACTION-NOT-ALLOWED`, `ACTION-STALE-SHA`
+and `PR-NOT-OPEN`. Merges then follow the assignment's rules, first match wins:
+
+| # | Rule ID | Condition | Outcome |
+|---|---|---|---|
+| 1 | `MERGE-STALE-SHA` | No review of the head, or head ≠ reviewed SHA | `BLOCK` |
+| 2 | `MERGE-CI-NOT-GREEN` | CI on the head isn't `success` | `BLOCK` |
+| 3 | `MERGE-INJECTION` | Injection suspected | `BLOCK` |
+| 4 | `MERGE-VERDICT` | Verdict isn't `approve`, or the review is incomplete | `BLOCK` |
+| - | `MERGE-FILES-UNVERIFIED` | File list empty or incomplete: protected paths can't be ruled out | `BLOCK` |
+| 5 | `MERGE-T2-PROTECTED-PATH` | Any file, or a rename's old path, matches `protected_paths` | `BLOCK` + `protected-path` |
+| 6 | `MERGE-T1-LARGE` | Changed lines > `large_pr_lines` | `NEEDS_APPROVAL` + `size/XL` |
+| 7 | `MERGE-T0-AUTO` | Auto-merge on, every file in `allowed_paths`, no test file, lines ≤ `max_changed_lines` | `ALLOW` |
+| 8 | `MERGE-T1-DEFAULT` | Anything else | `NEEDS_APPROVAL` |
+
+Test files never reach Tier 0: deleting an assertion is the easiest way to turn CI green. The
+`protected-path` and `size/XL` labels describe the diff, so they apply whichever rule matched (C5
+has red CI, and is still labelled `protected-path`).
+
+Other actions:
+
+| Action | Rules |
+|---|---|
+| `add_labels` | Every label must be in `labels.yml` on main (`LABEL-UNKNOWN`, so `automerge` is blocked); none if it can't be read (`LABELS-UNAVAILABLE`) |
+| `rerun_failed_jobs` | Only a failed run of the head (`RERUN-UNKNOWN-RUN`, `RERUN-NOT-FAILED`); every failed job of it triaged, acted on, in `rerun.allowed_categories` (`RERUN-CATEGORY`, since the API re-runs all failed jobs); at most `max_reruns_per_run`, counted from GitHub's `run_attempt` (`RERUN-LIMIT`) |
+| `submit_review` | Never `APPROVE` with injection suspected (`REVIEW-INJECTION`) or without a complete `approve` review of the head (`REVIEW-VERDICT`) |
+| `post_comment`, `update_summary_comment` | Allowed, also when the policy is invalid; the text passes the output filter |
+
+**Output filter** (`policy/output_filter.py`). Every string written to GitHub (comments, the summary,
+the review body and each inline comment) is masked again in the executor: every secret pattern, plus
+every secret value the scanner finds in the live PR. Text that still contains a secret is refused,
+and the writer checks each request body once more.
+
+**The writer** (`github/writer.py`) has exactly six public methods, one per allowed action, and a
+fixed (method, path) allowlist under `/repos/<target>`. There is no way to push, delete a branch,
+close a PR, edit a workflow or change settings. Each action gets an installation token minted with
+only its permissions; `contents: write`, which also allows pushes, only for `merge`. Merges always
+send the reviewed `sha`, so GitHub refuses them if the PR moved. Only `shipyard/actions/` imports it
+(a test checks every import).
+
+**The executor** (`actions/executor.py`), for the head of one PR:
+- fetches facts, policy and labels, then decides every stored proposal of the head, plus the labels
+  the merge rules ask for; every decision is recorded in `decisions` (the same decision once);
+- `ALLOW`: executes; `NEEDS_APPROVAL` (merges only): queues one approval per proposal and labels the
+  PR `needs-human-approval`; `BLOCK`: records it and writes nothing;
+- adds labels that come from facts, not agents: `protected-path` and `size/XL` from the merge rules,
+  and `prompt-injection-suspected` from the live scan (a description edited after the review counts);
+- runs labels first and the merge last, after one more look at the live head.
+
+**Idempotency.** Each write has a semantic key, claimed in `executions` before it is sent:
+
+| Action | Key |
+|---|---|
+| `submit_review` | repo, PR, commit: one review per commit, whatever the revision |
+| `merge` | repo, PR, commit |
+| `rerun_failed_jobs` | repo, run ID: never per PR or attempt |
+| `add_labels` | repo, PR, commit, labels |
+| `update_summary_comment` | repo, PR, text digest: skipped only if it is the last text written, so text that returns to an earlier version (green, red, green) is written again |
+| `post_comment` | the proposal key (one comment per triaged job attempt) |
+
+A key that succeeded is skipped. Every execution keeps the request as the writer built it (masked)
+for the audit trail; in dry run the log line shows method, path and masked body. A key left `started` (crash or timeout: the write may have happened)
+is checked on GitHub first: the merged flag, this App's review with the commit's marker, this App's
+comment with the same text. An undecided re-run is not repeated. Keys are per mode, so a dry run
+never uses up a live key.
+
+**Human approval.** `shipyard approve ID --by NAME`:
+1. the approval must be `pending` (a push makes it `stale`; a rejection is final);
+2. the PR head is fetched again and must equal the queued SHA, or the approval becomes `stale`;
+3. CI is fetched again and must still be green and identical to when it was queued;
+4. the policy is re-read from `main` and `decide()` must not `BLOCK` (else `refused`, with the rule);
+5. the approval moves `pending -> approved` with a compare-and-set, recording who and when;
+6. the merge is sent with the queued SHA, and the result is stored (`executed` or `failed`).
+
+`reject` records who, when and why, and is final for that commit: a new review revision doesn't
+queue it again. After `stale`, `refused` or `failed`, the next event queues a fresh request if the
+policy still says `NEEDS_APPROVAL` (the merge key still prevents a second merge). Approvals are
+persistent in SQLite; the dashboard (later) uses the same `Executor.approve` and `reject`.
 
 ## CI Triage agent
 
@@ -413,7 +541,7 @@ PR head ─► plan ─────────────────► llm �
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 289 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 460 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -433,12 +561,14 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_diff_mapper.py` | Real groundwork PR patches: every commentable line matches the file at the head SHA; no-count hunks, no-newline markers, `++`/`--` content, CRLF, form feeds, renames, removed files, wrong counts |
 | `test_globs.py` | `skip_paths` semantics: `**`, `*`, basename patterns |
 | `test_secret_scan.py` | Provider keys and bearer tokens on the right line; quoted assignments found but code not; PEM blocks as one finding, fully masked, never carried past non-key lines or across hunks; identifiers like `get_prod_configuration` not keys; removed and context lines masked but not reported |
-| `test_injection.py` | Directives aimed at AI reviewers in titles, descriptions, hidden HTML comments, commits and code comments; ordinary text and code not flagged |
+| `test_injection.py` | Directives aimed at AI reviewers in titles, descriptions, hidden HTML comments, commits and code comments; the assignment's example phrases; ordinary text and code not flagged |
 | `test_pr_review.py` | With a scripted LLM: verdict rules and `blocking_severities`; secret finding on its line and masked everywhere; relocation by quoted code; body-only and file-level findings; dedupe and sort; low/nit cap; inline cap; injection labelled and never approved; untrusted blocks; `skip_paths`; chunks, manifest and budget; missing patches; provider errors, repair and truncation; `read_file` budget; missing or invalid policy; label filtering; handoffs |
 | `test_log_reducer.py` | Kit log and C2-C5 logs: failed step found by `##[error]`, long adversarial lines cut, with and without `##[endgroup]`; timestamps and colour codes removed; signals; no test output for install failures; step inputs kept; GitHub-annotation lint codes; line and character caps; tail fallback |
 | `test_ci_triage.py` | With a scripted LLM: C1-C5 mapped to the policy's actions and labels; handoff; one re-run only; low confidence and `unknown`; threshold and allowed actions from policy; missing policy; unknown labels dropped; evidence grounding and cap; tool use, tool budget and forced answer; repair, then fallback; provider errors; missing log; secret masking before and after the model; log text kept inside its untrusted block; facts; real LiteLLM response objects (mock mode, offline) |
 | `test_triage_tools.py` | Path validation; file reads at the head SHA (GET only); numbered patches; log search with masking; bad tool calls |
 | `test_setup_labels.py` | The label script's create, update and skip plan |
+| `test_policy.py` | Table-driven `decide()`: every merge rule in order, with boundaries (100/101 and 400/401 lines), renames, test files, empty or incomplete file lists, auto-merge off; every other rule (forbidden, unknown, not allowed, invalid policy, stale SHA, closed PR, labels, re-runs, reviews); one case per checklist item C1-C5 and R1-R5; schema validation of policy.yaml and labels.yml |
+| `test_executor.py` | The writer has exactly the six actions, refuses any other route and any body with a secret, mints a per-action token (`contents: write` only for merge) and sends nothing in dry run; only `shipyard/actions/` imports it. End to end through `handle_event()`: R1 merged once by itself; R5 queued, approved and merged with the reviewed SHA; stale approvals (push, CI change, policy change) refused with nothing sent; a rejection is final; R3 gets no approval, no `automerge`, no merge; protected paths labelled and never merged; a flaky run re-run once, and a forged second re-run blocked; invalid policy writes comments only; policy read from `main` only; repeated events write once; dry-run keys don't block live; timed-out writes reconciled with GitHub; only the App's own summary comment is edited; the R2 key masked in every request; an executor failure leaves the event to be redelivered |
 
 **Live LLM tests.** `test_ci_triage_llm.py` runs the real `roles.ci_triage` model on the C1-C5 logs.
 It checks the category, evidence, actions and pins/rules for each, plus one log that tells the agent
@@ -456,9 +586,8 @@ skipped unless `SHIPYARD_LIVE_PR` and the App variables are set.
 ## Design notes
 
 - **Read and write are separate.** `GitHubReader` only sends GET requests to paths under the target
-  repo. The writer class arrives with the action executor, which is its only importer. The one POST in
-  Shipyard today mints the installation token, and it lives in `auth.py`. Agents hold read-only
-  tools only.
+  repo. `GitHubWriter` sends the six allowed writes only, and only the action executor imports it.
+  Agents hold read-only tools only and never see the executor.
 - **Retries.** A rate limit (`retry-after`, or `x-ratelimit-remaining: 0`) is retried with a capped
   wait. A 5xx response is retried twice. A plain 403 is a permission error and fails immediately.
 - **Logs.** Job logs redirect to a pre-signed blob URL. Shipyard follows that redirect without its

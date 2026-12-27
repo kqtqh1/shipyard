@@ -3,8 +3,9 @@
 Only masked agent output is stored: no patches, job logs or PR descriptions. Every write is a short
 transaction, never held open across an LLM call.
 
-Rows describe what Shipyard *proposed*, never what was posted: the executor (later) records its own
-executions, so a dry run can never make a real run think something was already done.
+`proposals` describe what Shipyard *proposed*. What the policy engine decided is in `decisions`, and
+what the executor did in `executions`, keyed by (idempotency key, mode): a dry run can never make a
+live run think something was already done.
 
 Staleness: when the live PR head is X, every current row of that PR for another SHA (triage, review,
 proposals, pending approvals) is marked `stale`. Results of a new SHA never mix with an old one.
@@ -22,7 +23,7 @@ from typing import Any, Iterator
 from shipyard.redact import mask_secrets, mask_strings
 
 REVIVABLE = {"proposed", "stale", "withdrawn"}  # proposal states a newer event may bring back
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class StateSchemaError(RuntimeError):
@@ -63,8 +64,22 @@ CREATE TABLE IF NOT EXISTS proposals (
 );
 CREATE TABLE IF NOT EXISTS approvals (
     id INTEGER PRIMARY KEY, proposal_key TEXT NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL,
-    head_sha TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    head_sha TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'dry_run', action TEXT NOT NULL DEFAULT 'merge',
+    rule_id TEXT, reasons TEXT NOT NULL DEFAULT '[]', ci_snapshot TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL DEFAULT 'pending', decided_by TEXT, decision_reason TEXT, decided_at TEXT,
+    result TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY, delivery_id TEXT, repo TEXT NOT NULL, pr INTEGER NOT NULL, head_sha TEXT NOT NULL,
+    proposal_key TEXT, action TEXT NOT NULL, outcome TEXT NOT NULL, rule_id TEXT NOT NULL, reasons TEXT NOT NULL,
+    labels TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS executions (
+    id INTEGER PRIMARY KEY, key TEXT NOT NULL, mode TEXT NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL, action TEXT NOT NULL, proposal_key TEXT, request TEXT, state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1, response TEXT, error TEXT, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (key, mode)
 );
 CREATE TABLE IF NOT EXISTS agent_runs (
     id INTEGER PRIMARY KEY, delivery_id TEXT NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL,
@@ -228,12 +243,12 @@ class Store:
                         "AND state = 'current'", (repo, pr, sha))
 
     def review_for(self, repo: str, pr: int, sha: str) -> dict[str, Any] | None:
-        """The current review of this SHA: {revision, complete, handoffs, result}."""
+        """The current review of this SHA: {head_sha, revision, complete, handoffs, result}."""
         row = self.db.execute("SELECT * FROM reviews WHERE repo = ? AND pr = ? AND head_sha = ? AND state = 'current' "
                               "ORDER BY revision DESC LIMIT 1", (repo, pr, sha)).fetchone()
         if row is None:
             return None
-        return {"revision": row["revision"], "complete": bool(row["complete"]),
+        return {"head_sha": row["head_sha"], "revision": row["revision"], "complete": bool(row["complete"]),
                 "handoffs": json.loads(row["handoffs"]), "result": json.loads(row["result"])}
 
     def review_revisions(self, repo: str, pr: int, sha: str) -> int:
@@ -258,7 +273,9 @@ class Store:
                 db.execute("INSERT INTO proposals (key, repo, pr, head_sha, source, action, payload, created_at) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (key, repo, pr, sha, source, action, body, now()))
                 return "inserted"
-            if row["state"] not in REVIVABLE or (row["state"] == "proposed" and row["payload"] == body):
+            # The summary follows the facts: its text can return to an earlier one (green, red, green).
+            revivable = REVIVABLE | ({"superseded"} if action == "update_summary_comment" else set())
+            if row["state"] not in revivable or (row["state"] == "proposed" and row["payload"] == body):
                 return "unchanged"
             db.execute("UPDATE proposals SET payload = ?, state = 'proposed', stale_at = NULL WHERE key = ?",
                        (body, key))
@@ -266,6 +283,10 @@ class Store:
                 db.execute("UPDATE approvals SET state = 'stale', updated_at = ? WHERE proposal_key = ? "
                            "AND state = 'pending'", (now(), key))
             return "updated"
+
+    def proposal(self, key: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM proposals WHERE key = ?", (key,)).fetchone()
+        return {**dict(row), "payload": json.loads(row["payload"])} if row else None
 
     def has_proposal(self, key: str) -> bool:
         return self.db.execute("SELECT 1 FROM proposals WHERE key = ? AND state = 'proposed'", (key,)).fetchone() \
@@ -322,16 +343,152 @@ class Store:
         rows = self.db.execute(sql + " ORDER BY id", args).fetchall()
         return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
 
-    def queue_approval(self, proposal_key: str, repo: str, pr: int, sha: str) -> int:
-        """Pending human approval (the dashboard comes later); invalidated by a new push like everything else."""
-        stamp = now()
-        cursor = self.db.execute("INSERT INTO approvals (proposal_key, repo, pr, head_sha, created_at, updated_at) "
-                                 "VALUES (?, ?, ?, ?, ?, ?)", (proposal_key, repo, pr, sha, stamp, stamp))
-        return cursor.lastrowid
+    def queue_approval(self, proposal_key: str, repo: str, pr: int, sha: str, *, mode: str = "dry_run",
+                       action: str = "merge", rule_id: str | None = None, reasons: list[str] = (),
+                       ci_snapshot: list[dict[str, Any]] = ()) -> tuple[int, bool]:
+        """Get or create the approval request of a proposal. Returns (id, created).
 
-    def approvals(self, repo: str, pr: int) -> list[dict[str, Any]]:
-        rows = self.db.execute("SELECT * FROM approvals WHERE repo = ? AND pr = ? ORDER BY id", (repo, pr)).fetchall()
-        return [dict(r) for r in rows]
+        - A rejection is final for the commit: no new request for that (repo, PR, SHA, action), even when a
+          new review revision proposes the merge again.
+        - A pending, approved or executed request of this proposal is returned as it is.
+        - After `stale` (new push, or the facts changed), `refused` (the policy said no when it was
+          approved) or `failed` (the merge call failed), a new request is created: the facts may have
+          changed back. The merge's idempotency key still prevents a second merge.
+        A new push stales pending approvals like everything else (`set_head`)."""
+        with self.tx() as db:
+            row = db.execute("SELECT id FROM approvals WHERE repo = ? AND pr = ? AND head_sha = ? AND action = ? "
+                             "AND mode = ? AND state = 'rejected' ORDER BY id DESC LIMIT 1",
+                             (repo, pr, sha, action, mode)).fetchone()
+            row = row or db.execute("SELECT id FROM approvals WHERE proposal_key = ? AND mode = ? AND state IN "
+                                    "('pending', 'approved', 'executed') ORDER BY id DESC LIMIT 1",
+                                    (proposal_key, mode)).fetchone()
+            if row is not None:
+                return row["id"], False
+            stamp = now()
+            cursor = db.execute(
+                "INSERT INTO approvals (proposal_key, repo, pr, head_sha, mode, action, rule_id, reasons, ci_snapshot, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (proposal_key, repo, pr, sha, mode, action, rule_id, dump(list(reasons)), dump(list(ci_snapshot)),
+                 stamp, stamp))
+            return cursor.lastrowid, True
+
+    def approval(self, approval_id: int) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+        return self._approval_row(row) if row else None
+
+    def approvals(self, repo: str, pr: int | None = None, state: str | None = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM approvals WHERE repo = ?", [repo]
+        if pr is not None:
+            sql, args = sql + " AND pr = ?", [*args, pr]
+        if state is not None:
+            sql, args = sql + " AND state = ?", [*args, state]
+        return [self._approval_row(r) for r in self.db.execute(sql + " ORDER BY id", args).fetchall()]
+
+    @staticmethod
+    def _approval_row(row: sqlite3.Row) -> dict[str, Any]:
+        out = dict(row)
+        out["reasons"] = json.loads(out["reasons"])
+        out["ci_snapshot"] = json.loads(out["ci_snapshot"])
+        out["result"] = json.loads(out["result"]) if out["result"] else None
+        return out
+
+    def transition_approval(self, approval_id: int, from_state: str, to_state: str, *, by: str | None = None,
+                            reason: str | None = None, result: dict[str, Any] | None = None) -> bool:
+        """Compare-and-set: only one caller can move an approval out of `from_state`. Records who, when, why."""
+        stamp = now()
+        sets, args = ["state = ?", "updated_at = ?"], [to_state, stamp]
+        if by is not None:
+            sets += ["decided_by = ?", "decided_at = ?"]
+            args += [by, stamp]
+        if reason is not None:
+            sets.append("decision_reason = ?")
+            args.append(mask_secrets(reason))
+        if result is not None:
+            sets.append("result = ?")
+            args.append(dump(result))
+        cursor = self.db.execute(f"UPDATE approvals SET {', '.join(sets)} WHERE id = ? AND state = ?",
+                                 (*args, approval_id, from_state))
+        return cursor.rowcount == 1
+
+    # -- policy decisions and executions ------------------------------------------------------------
+
+    def record_decision(self, repo: str, pr: int, sha: str, action: str, decision: Any, *, mode: str,
+                        proposal_key: str | None = None, delivery_id: str | None = None) -> None:
+        """Audit trail: every decision the policy engine made, including BLOCKs.
+
+        The same decision about the same proposal is recorded once, not again on every event."""
+        reasons, labels = dump(decision.reasons), dump(decision.labels)
+        last = self.db.execute(
+            "SELECT outcome, rule_id, reasons, labels, head_sha FROM decisions WHERE proposal_key IS ? AND action = ? "
+            "AND mode = ? AND repo = ? AND pr = ? ORDER BY id DESC LIMIT 1", (proposal_key, action, mode, repo, pr)).fetchone()
+        if last is not None and tuple(last) == (decision.outcome, decision.rule_id, reasons, labels, sha):
+            return
+        self.db.execute(
+            "INSERT INTO decisions (delivery_id, repo, pr, head_sha, proposal_key, action, outcome, rule_id, reasons, "
+            "labels, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (delivery_id, repo, pr, sha, proposal_key, action, decision.outcome, decision.rule_id, reasons, labels,
+             mode, now()))
+
+    def decisions(self, repo: str, pr: int) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT * FROM decisions WHERE repo = ? AND pr = ? ORDER BY id", (repo, pr)).fetchall()
+        return [{**dict(r), "reasons": json.loads(r["reasons"]), "labels": json.loads(r["labels"])} for r in rows]
+
+    def claim_execution(self, key: str, mode: str, repo: str, pr: int, sha: str, action: str,
+                        proposal_key: str | None, request: dict[str, Any] | None, max_attempts: int = 3,
+                        force: bool = False) -> str:
+        """Claim an idempotency key before writing. Returns:
+
+        - "claimed": go ahead (new key, or an earlier attempt failed with an error GitHub reported);
+        - "done": already succeeded, skip;
+        - "in_doubt": an earlier attempt started and never finished (crash or timeout): the caller must
+          check GitHub before sending again;
+        - "gave_up": failed `max_attempts` times.
+
+        `force` claims a succeeded key again (the summary comment, whose text can return to an earlier one).
+        """
+        stamp = now()
+        with self.tx() as db:
+            row = db.execute("SELECT state, attempts FROM executions WHERE key = ? AND mode = ?", (key, mode)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO executions (key, mode, repo, pr, head_sha, action, proposal_key, request, state, "
+                           "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'started', ?, ?)",
+                           (key, mode, repo, pr, sha, action, proposal_key, dump(request), stamp, stamp))
+                return "claimed"
+            if row["state"] == "succeeded" and not force:
+                return "done"
+            if row["state"] == "started":
+                return "in_doubt"
+            if row["state"] == "failed" and row["attempts"] >= max_attempts:
+                return "gave_up"
+            db.execute("UPDATE executions SET state = 'started', attempts = attempts + 1, request = ?, error = NULL, "
+                       "updated_at = ? WHERE key = ? AND mode = ?", (dump(request), stamp, key, mode))
+            return "claimed"
+
+    def finish_execution(self, key: str, mode: str, state: str, *, response: Any = None, error: str | None = None,
+                         request: dict[str, Any] | None = None) -> None:
+        """`state` is "succeeded" or "failed" (GitHub answered with an error, so nothing was written).
+        `request` is the request as the writer built it (masked), for the audit trail."""
+        self.db.execute("UPDATE executions SET state = ?, response = ?, error = ?, request = COALESCE(?, request), "
+                        "updated_at = ? WHERE key = ? AND mode = ?",
+                        (state, dump(response) if response is not None else None,
+                         mask_secrets(error) if error else None, dump(request) if request is not None else None,
+                         datetime.now(UTC).isoformat(timespec="microseconds"), key, mode))  # orders last_execution
+
+    def last_execution(self, repo: str, pr: int, action: str, mode: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM executions WHERE repo = ? AND pr = ? AND action = ? AND mode = ? "
+                              "ORDER BY updated_at DESC, id DESC LIMIT 1", (repo, pr, action, mode)).fetchone()
+        return dict(row) if row else None
+
+    def execution(self, key: str, mode: str) -> dict[str, Any] | None:
+        row = self.db.execute("SELECT * FROM executions WHERE key = ? AND mode = ?", (key, mode)).fetchone()
+        return dict(row) if row else None
+
+    def executions(self, repo: str, pr: int, mode: str | None = None) -> list[dict[str, Any]]:
+        sql, args = "SELECT * FROM executions WHERE repo = ? AND pr = ?", [repo, pr]
+        if mode is not None:
+            sql, args = sql + " AND mode = ?", [*args, mode]
+        rows = self.db.execute(sql + " ORDER BY id", args).fetchall()
+        return [{**dict(r), "request": json.loads(r["request"]) if r["request"] else None} for r in rows]
 
     # -- observability ----------------------------------------------------------------------------
 

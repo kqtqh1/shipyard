@@ -5,10 +5,14 @@
     shipyard run --pr 12 --dry-run --fresh      ... re-running triage and review instead of using stored results
     shipyard run --pr 12 --dry-run --no-triage  ... without the CI triage agent
     shipyard run --pr 12 --dry-run --no-review  ... without the PR review agent
+    shipyard approvals [--pr 12]                merges waiting for a human (and decided ones)
+    shipyard approve 3 --by NAME --dry-run      approve queued merge #3: re-checks SHA, CI and policy first
+    shipyard reject 3 --by NAME --reason TEXT   reject queued merge #3
 
 Shared state lives in SQLite at $SHIPYARD_DB_PATH (default data/shipyard.db), or --db PATH.
 
-Shipyard currently runs in dry-run only: there is no flag that enables GitHub writes.
+Shipyard currently runs in dry-run only: the executor logs each GitHub write request instead of
+sending it, and there is no flag that enables writes.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
+from shipyard.actions import Executor, build_executor
 from shipyard.agents.ci_triage import CITriageAgent, TriageDeps
 from shipyard.agents.pr_review import PRReviewAgent, ReviewDeps
 from shipyard.config import ConfigError, Settings, load_settings, setup_logging
@@ -76,10 +81,11 @@ def build_supervisor(
     triage: CITriageAgent | None = None,
     review: PRReviewAgent | None = None,
     fresh: bool = False,
+    executor: Executor | None = None,
 ) -> Supervisor:
     return Supervisor(SupervisorDeps(
         store=store, reader=reader, settings=settings, triage=triage, review=review, fresh=fresh,
-        triage_max_jobs=triage.deps.limits.max_jobs_per_run if triage else 0))
+        triage_max_jobs=triage.deps.limits.max_jobs_per_run if triage else 0, executor=executor))
 
 
 def cmd_run(
@@ -132,7 +138,7 @@ def format_summary(result: HandleResult) -> str:
     lines.append(f"  labels.yml on default branch: {f'{len(ctx.labels)} labels' if ctx.labels else 'MISSING'}")
     if ctx.outcome is not None:
         lines += format_outcome(ctx.outcome)
-    lines.append("  no GitHub writes were made (dry-run): actions above are proposals only")
+    lines.append("  no GitHub writes were made (dry-run): requests above were logged, not sent")
     return "\n".join(lines)
 
 
@@ -201,6 +207,16 @@ def format_outcome(o: SupervisorResult) -> list[str]:
         else:
             detail = ", ".join(p.labels) or (f"run {p.run_id}" if p.run_id else "comment")
         lines.append(f"  proposed {p.action} [{p.source}]: {detail}{'' if p.new else ' (already proposed)'}")
+    if o.merge_decision is not None:
+        d = o.merge_decision
+        lines.append(f"  policy, merge of {o.head_sha[:12]}: {d['outcome']} ({d['rule_id']}): {'; '.join(d['reasons'])}"
+                     + (f" [labels: {', '.join(d['labels'])}]" if d["labels"] else ""))
+    for d in o.policy_decisions:
+        if d["action"] != "merge":
+            lines.append(f"  policy, {d['action']}: {d['outcome']} ({d['rule_id']})"
+                         + (f": {'; '.join(d['reasons'])}" if d["outcome"] != "ALLOW" else ""))
+    for e in o.executions:
+        lines.append(format_execution(e))
     lines += [f"  note: {note}" for note in o.notes]
     tokens = sum(step.total_tokens for step in o.trace)
     calls = sum(step.llm_calls for step in o.trace)
@@ -210,8 +226,31 @@ def format_outcome(o: SupervisorResult) -> list[str]:
     return lines
 
 
+def format_execution(e) -> str:
+    req = e.request
+    sent = f"{req['method']} {req['path']}" if req else ""
+    if e.status == "dry_run":
+        what = f"would {sent}"
+    elif e.status == "executed":
+        what = f"sent {sent}"
+    else:
+        what = e.detail
+    extra = f" ({e.detail})" if e.status in ("dry_run", "executed") and e.detail != e.rule_id else ""
+    return f"  executor: {e.action} {e.outcome}/{e.rule_id} -> {e.status}: {what}{extra}"
+
+
+def format_approval(a: dict) -> str:
+    line = (f"  #{a['id']} PR #{a['pr']} {a['action']} of {a['head_sha'][:12]} [{a['mode']}] {a['state']}"
+            f" ({a['rule_id']}: {'; '.join(a['reasons'])})")
+    if a["decided_by"]:
+        line += f"\n      decided by {a['decided_by']} at {a['decided_at']}"
+    if a["decision_reason"]:
+        line += f"\n      reason: {a['decision_reason']}"
+    return line
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="shipyard", description="Shipyard DevOps agent (read-only)")
+    parser = argparse.ArgumentParser(prog="shipyard", description="Shipyard DevOps agent (dry-run only)")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="process one pull request through handle_event()")
     run.add_argument("--pr", type=int, required=True, help="pull request number in the target repo")
@@ -223,7 +262,42 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-review", action="store_true", help="skip the PR review agent")
     run.add_argument("--fresh", action="store_true", help="re-run triage and review instead of using stored results")
     run.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+
+    approvals = sub.add_parser("approvals", help="list merges queued for human approval")
+    approvals.add_argument("--pr", type=int, help="only this pull request")
+    approvals.add_argument("--all", action="store_true", help="include decided and stale approvals")
+    approvals.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+    approve = sub.add_parser("approve", help="approve a queued merge (re-checks the SHA, CI and policy first)")
+    approve.add_argument("id", type=int)
+    approve.add_argument("--by", required=True, help="who approves (recorded)")
+    approve.add_argument("--dry-run", action="store_true", default=True, help="log the merge request (the only mode)")
+    approve.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
+    reject = sub.add_parser("reject", help="reject a queued merge")
+    reject.add_argument("id", type=int)
+    reject.add_argument("--by", required=True, help="who rejects (recorded)")
+    reject.add_argument("--reason", required=True)
+    reject.add_argument("--db", help=f"SQLite state file (default: $SHIPYARD_DB_PATH or {DEFAULT_DB})")
     return parser
+
+
+def cmd_approvals(args: argparse.Namespace, settings: Settings, store: Store) -> int:
+    rows = store.approvals(settings.target_repo, args.pr, None if args.all else "pending")
+    print(f"{len(rows)} {'approval(s)' if args.all else 'merge(s) waiting for a human'}")
+    for a in rows:
+        print(format_approval(a))
+    return 0
+
+
+def cmd_approve(args: argparse.Namespace, executor: Executor) -> int:
+    if args.command == "reject":
+        outcome = executor.reject(args.id, args.by, args.reason)
+    else:
+        outcome = executor.approve(args.id, args.by)
+    print(f"approval #{outcome.approval_id}: {outcome.status}"
+          + (f" ({outcome.rule_id})" if outcome.rule_id else "") + f": {outcome.reason}")
+    if outcome.record is not None:
+        print(format_execution(outcome.record))
+    return 0 if outcome.status in ("merged", "dry_run") or args.command == "reject" else 1
 
 
 def main(
@@ -238,6 +312,22 @@ def main(
         return 2
     setup_logging(settings.log_level)
     reader = reader or build_reader(settings)
+    db = args.db or os.environ.get("SHIPYARD_DB_PATH") or DEFAULT_DB
+    if args.command != "run":
+        try:
+            store = Store(db)
+        except StateSchemaError as exc:
+            print(f"state error: {exc}", file=sys.stderr)
+            return 2
+        try:
+            if args.command == "approvals":
+                return cmd_approvals(args, settings, store)
+            return cmd_approve(args, build_executor(settings, store, reader, dry_run=True))
+        except (GitHubError, ValidationError, httpx.HTTPError) as exc:
+            log.error("%s: %s", type(exc).__name__, exc)
+            return 1
+        finally:
+            store.close()
     try:
         triage = None if args.no_triage else build_triage(reader, completion or litellm_completion)
         review = None if args.no_review else build_review(reader, completion or litellm_completion)
@@ -245,11 +335,12 @@ def main(
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
     try:
-        store = Store(args.db or os.environ.get("SHIPYARD_DB_PATH") or DEFAULT_DB)
+        store = Store(db)
     except StateSchemaError as exc:
         print(f"state error: {exc}", file=sys.stderr)
         return 2
-    supervisor = build_supervisor(settings, reader, store, triage, review, fresh=args.fresh)
+    executor = build_executor(settings, store, reader, dry_run=True)
+    supervisor = build_supervisor(settings, reader, store, triage, review, fresh=args.fresh, executor=executor)
     try:
         result = cmd_run(args, settings, reader, supervisor)
     except (GitHubError, ValidationError, httpx.HTTPError) as exc:

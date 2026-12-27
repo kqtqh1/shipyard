@@ -1,4 +1,4 @@
-"""`handle_event()`: the single entry point shared by the CLI, replay and (later) the webhook server.
+"""`handle_event()`: the single entry point shared by the CLI, replay and the webhook server (later).
 
 It normalizes the event and gathers everything later steps decide on, using read-only GitHub calls
 only: the PR snapshot, CI runs for the head SHA (failed jobs, first failed step, job log) and the
@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from shipyard.config import Settings
 from shipyard.events.models import NormalizedEvent
 from shipyard.events.normalize import Ignored, normalize
+from shipyard.github.errors import GitHubError
 from shipyard.github.reader import GitHubReader
 
 log = logging.getLogger(__name__)
@@ -54,6 +55,8 @@ class PRSnapshot(BaseModel):
     head_sha: str
     additions: int
     deletions: int
+    changed_files: int | None = None  # GitHub's count, to tell whether `files` is complete
+    merged: bool = False
     files: list[ChangedFile]
     commits: list[Commit]
     diff: str | None
@@ -89,8 +92,10 @@ class EventContext(BaseModel):
     pr: PRSnapshot
     stale: bool  # the PR has moved past the event's head SHA
     ci_runs: list[CIRun]
-    policy: dict[str, Any] | None
-    labels: list[dict[str, Any]] | None
+    policy: Any  # parsed policy.yaml from the default branch, unvalidated (see shipyard.policy.load_policy)
+    labels: Any  # parsed labels.yml from the default branch, unvalidated
+    policy_error: str | None = None  # policy.yaml could not be read or parsed: every write but comments is blocked
+    labels_error: str | None = None
     dry_run: bool
     outcome: Any = None  # SupervisorResult (typed loosely to keep the graph out of this module)
 
@@ -151,18 +156,27 @@ def handle_event(
     else:
         ci_runs = [fetch_ci_run(reader, run) for run in reader.list_workflow_runs(normalized.head_sha)]
 
-    policy = reader.get_yaml(POLICY_PATH)
-    labels = reader.get_yaml(LABELS_PATH)
+    policy, policy_error = read_main_yaml(reader, POLICY_PATH)
+    labels, labels_error = read_main_yaml(reader, LABELS_PATH)
     if policy is None or labels is None:
-        log.warning("%s or %s missing on %s", POLICY_PATH, LABELS_PATH, reader.default_branch)
+        log.warning("%s or %s missing or unreadable on %s", POLICY_PATH, LABELS_PATH, reader.default_branch)
 
     context = EventContext(
-        event=normalized, pr=pr, stale=stale, ci_runs=ci_runs, policy=policy, labels=labels, dry_run=dry_run
+        event=normalized, pr=pr, stale=stale, ci_runs=ci_runs, policy=policy, labels=labels,
+        policy_error=policy_error, labels_error=labels_error, dry_run=dry_run,
     )
     if supervisor is not None:
         context.outcome = supervisor(context)
     log.info("dry-run: gathered context for PR #%s @ %s; no GitHub writes", pr.number, normalized.head_sha[:7])
     return HandleResult(status="processed", delivery_id=delivery_id, context=context)
+
+
+def read_main_yaml(reader: GitHubReader, path: str) -> tuple[Any, str | None]:
+    """(parsed YAML, error) from the default branch: never the PR's own copy. Errors fail closed later."""
+    try:
+        return reader.get_yaml(path), None
+    except GitHubError as exc:
+        return None, f"{path} on {reader.default_branch} could not be read ({exc})"
 
 
 def fetch_pr_snapshot(reader: GitHubReader, number: int) -> PRSnapshot:
@@ -182,6 +196,8 @@ def fetch_pr_snapshot(reader: GitHubReader, number: int) -> PRSnapshot:
         head_sha=pull["head"]["sha"],
         additions=pull.get("additions", 0),
         deletions=pull.get("deletions", 0),
+        changed_files=pull.get("changed_files"),
+        merged=bool(pull.get("merged")),
         files=[ChangedFile.model_validate(f) for f in files],
         commits=[Commit(sha=c["sha"], message=c["commit"]["message"]) for c in commits],
         diff=reader.get_pull_diff(number),

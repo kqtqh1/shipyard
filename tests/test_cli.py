@@ -51,10 +51,10 @@ def test_run_pr_dry_run_prints_summary_and_only_reads(env, reader, gh, pr_with_f
     assert f"triage of job 'lint': lint (0.90) via {model}, 0 tool calls, 1350 tokens" in out
     assert "lint rules: F401, E711 (fix: ruff check --fix .)" in out
     assert "proposed add_labels [ci_triage]: ci:lint" in out and "proposed post_comment [ci_triage]: comment" in out
-    assert "supervisor: record -> triage -> decide -> gate -> summarize" in out
+    assert "supervisor: record -> triage -> decide -> gate -> policy -> summarize -> execute" in out
     assert "summary comment:\n    | <!-- shipyard:summary -->" in out
     assert "proposed update_summary_comment [supervisor]" in out
-    assert "actions above are proposals only" in out
+    assert "requests above were logged, not sent" in out
     assert llm.requests[0]["model"] == model  # from config/models.yaml
     assert llm.requests[0]["thinking"] == {"type": "disabled"}  # model_params from config/models.yaml
     assert "[dry-run] PR #3 'perf: faster fee rounding'" in out
@@ -182,3 +182,45 @@ def test_model_override_from_environment_brings_its_own_params(monkeypatch):
     assert model == "groq/openai/gpt-oss-120b"
     assert "thinking" not in config.params_for(model)  # Anthropic-only option never reaches Groq
     assert config.params_for("some/unlisted-model") == {}
+
+
+def test_run_shows_policy_decisions_and_the_logged_requests(env, reader, gh, pr_with_failed_ci, capsys):
+    llm = ScriptedLLM(submit(**LINT_ANSWER))
+    assert cli.main(["run", "--pr", "3", "--dry-run", "--no-review"], reader=reader, completion=llm) == 0
+    out = capsys.readouterr().out
+    assert "policy, merge of 333333333333: BLOCK (MERGE-STALE-SHA)" in out  # no review yet
+    assert f"executor: add_labels ALLOW/LABELS-KNOWN -> dry_run: would POST /repos/{REPO}/issues/3/labels" in out
+    assert f"executor: update_summary_comment ALLOW/COMMENT-FILTERED -> dry_run: would POST /repos/{REPO}/issues/3/comments" in out
+    assert "| Policy | `policy.yaml` from main; merge rule `MERGE-STALE-SHA` (BLOCK) |" in out
+
+
+def _queued(db, sha: str) -> int:
+    from shipyard.graph.store import Store
+
+    store = Store(db)
+    key = f"{REPO}#3@{sha}:merge:r1"
+    store.add_proposal(key, REPO, 3, sha, "supervisor", "merge", {"sha": sha})
+    approval, _ = store.queue_approval(key, REPO, 3, sha, rule_id="MERGE-T1-DEFAULT", reasons=["outside allowed_paths"])
+    store.close()
+    return approval
+
+
+def test_approvals_lists_the_queue_and_reject_records_who_and_why(env, reader, tmp_path, capsys):
+    db = str(tmp_path / "s.db")
+    approval = _queued(db, "a" * 40)
+    assert cli.main(["approvals", "--db", db], reader=reader) == 0
+    assert f"#{approval} PR #3 merge of aaaaaaaaaaaa [dry_run] pending (MERGE-T1-DEFAULT" in capsys.readouterr().out
+    assert cli.main(["reject", str(approval), "--by", "lead", "--reason", "wait for QA", "--db", db],
+                    reader=reader) == 0
+    assert "rejected by lead: wait for QA" in capsys.readouterr().out
+    assert cli.main(["approvals", "--all", "--db", db], reader=reader) == 0
+    out = capsys.readouterr().out
+    assert "rejected" in out and "decided by lead" in out and "reason: wait for QA" in out
+
+
+def test_approve_refuses_a_stale_approval_and_sends_nothing(env, reader, gh, pr_with_failed_ci, tmp_path, capsys):
+    db = str(tmp_path / "s.db")
+    approval = _queued(db, "a" * 40)  # queued for an older commit; the PR head is now SHA
+    assert cli.main(["approve", str(approval), "--by", "lead", "--db", db], reader=reader) == 1
+    assert "refused" in capsys.readouterr().out
+    assert not [c for c in gh.calls if c.request.method in ("PUT", "PATCH")]

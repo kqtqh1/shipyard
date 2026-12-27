@@ -1,8 +1,8 @@
 """Read-only GitHub REST client for the configured target repository.
 
 Every request goes through `_get`, which only issues GET requests and only for paths under
-`/repos/<target repo>/`. Write calls (reviews, labels, merges) belong to a separate writer class
-that only the action executor will import (added with the policy engine).
+`/repos/<target repo>/`. Write calls (reviews, labels, merges) belong to `GitHubWriter`
+(shipyard/github/writer.py), which only the action executor imports.
 """
 
 from __future__ import annotations
@@ -147,6 +147,10 @@ class GitHubReader:
 
     def list_pull_reviews(self, number: int) -> list[dict]:
         return self._paginate(f"/pulls/{number}/reviews")
+
+    def list_issue_comments(self, number: int) -> list[dict]:
+        """Conversation comments of a PR (the executor finds its summary and triage comments here)."""
+        return self._paginate(f"/issues/{number}/comments")
 
     def find_pulls_for_sha(self, sha: str) -> list[dict]:
         """Open PRs whose head is `sha` (workflow_run payloads from forks have no PR reference)."""
