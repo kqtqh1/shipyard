@@ -699,19 +699,23 @@ def test_state_file_from_an_older_schema_is_refused(tmp_path):
     Store(tmp_path / "new.db").close()  # reopening the current schema works
 
 
-def test_a_v3_state_file_is_migrated_in_place(tmp_path):
-    """v4 only adds tables (webhook deliveries, re-runs): a v3 file, which may hold live state, is kept."""
-    path = tmp_path / "v3.db"
+@pytest.mark.parametrize("version", [3, 4])
+def test_an_older_state_file_is_migrated_in_place(tmp_path, version):
+    """v4 and v5 only add tables and agent_runs.output: a v3 or v4 file, which may hold live state, is kept."""
+    path = tmp_path / f"v{version}.db"
     store = Store(path)
     store.set_head(REPO, 9, OLD)
-    store.db.execute("DROP TABLE deliveries")
-    store.db.execute("DROP TABLE reruns")
-    store.db.execute("PRAGMA user_version = 3")
+    for table in ("audit_log", "pull_requests") + (("deliveries", "reruns") if version == 3 else ()):
+        store.db.execute(f"DROP TABLE {table}")
+    store.db.execute("ALTER TABLE agent_runs DROP COLUMN output")
+    store.db.execute(f"PRAGMA user_version = {version}")
     store.close()
     store = Store(path)
     try:
         assert store.head(REPO, 9) == OLD
         assert store.accept_delivery("d1", "pull_request", "opened", "t", None) == "new"
-        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert [tuple(r) for r in store.db.execute("SELECT kind, outcome FROM audit_log")] == [("webhook", "verified")]
+        assert "output" in {r["name"] for r in store.db.execute("PRAGMA table_info(agent_runs)")}
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 5
     finally:
         store.close()

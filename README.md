@@ -27,13 +27,17 @@ with inline comments, and acts on GitHub only through a deterministic policy eng
 ```
 shipyard/                    # this repo
 ├── shipyard/
-│   ├── cli.py               # run, serve, replay, replay-dir, approvals, approve, reject, check-app, check-fixtures
+│   ├── cli.py               # run, serve, replay, replay-dir, approvals, approve, reject, hash-password, check-app, check-fixtures
 │   ├── config.py            # settings from env, secret-masking log filter
 │   ├── handler.py           # handle_event(): the one entry point for CLI, replay and webhooks
 │   ├── runtime.py           # per-mode wiring shared by CLI, server and replay: state files, lock, builders
 │   ├── api/
 │   │   ├── app.py           # FastAPI: POST /webhooks/github (verify, dedupe, record, queue, 202)
-│   │   └── worker.py        # one background thread: handle_event + supervisor + executor, retries
+│   │   ├── worker.py        # one background thread: handle_event + supervisor + executor, retries
+│   │   ├── dashboard.py     # /api/* for the dashboard: sign-in, reads, approve/reject (masked responses)
+│   │   └── auth.py          # dashboard users (scrypt hashes), sessions, sign-in throttle
+│   ├── audit/
+│   │   └── reader.py        # read-only view of the state file for the dashboard (statuses, traces, activity)
 │   ├── graph/
 │   │   ├── supervisor.py    # LangGraph supervisor: routing, handoffs, merge gate, proposals
 │   │   ├── store.py         # SQLite shared state per (repo, PR, head SHA), staleness
@@ -42,7 +46,7 @@ shipyard/                    # this repo
 │   ├── policy/
 │   │   ├── schema.py        # policy.yaml and labels.yml from main, validated against the kit's exact schema
 │   │   ├── facts.py         # facts from GitHub (files, lines, head, CI, attempts) + stored review/triage
-│   │   ├── engine.py        # decide(action, facts, policy): pure; the 8 merge rules and every other rule
+│   │   ├── engine.py        # decide(action, facts, policy): pure; the 9 merge rules and every other rule
 │   │   └── output_filter.py # masks secrets in every string written to GitHub, refuses what's left
 │   ├── actions/
 │   │   └── executor.py      # the only writer's only user: decide, act, idempotency, approvals, dry run
@@ -80,6 +84,7 @@ shipyard/                    # this repo
 │       ├── models.py        # Pydantic payload schemas + NormalizedEvent
 │       ├── normalize.py     # payload -> NormalizedEvent | Ignored
 │       └── recorder.py      # raw body (private) + sanitized envelope (public), loading, pre-publish scan
+├── dashboard/               # Next.js dashboard (the approved wireframe); talks to /api/* only
 ├── config/models.yaml       # one LiteLLM model per agent role, per-model provider options, agent limits
 ├── events/recorded/         # sanitized recordings of every webhook delivery (committed; kept for Assignment 4)
 ├── data/                    # git-ignored, private: state files, raw_events/ (exact bodies), outputs/ (results)
@@ -117,6 +122,9 @@ cp .env.example .env                 # then fill it in
 | `SHIPYARD_LIVE_DB_PATH` | no | SQLite state for `--live`. Default `data/shipyard-live.db`. Never the same file as the dry-run one: it holds the live idempotency keys and approvals, so don't delete it |
 | `ANTHROPIC_API_KEY`, or `GROQ_API_KEY` when a role uses a `groq/...` model | for the agents | The key LiteLLM needs for the roles in `config/models.yaml`. Without it, triage returns `unknown`, the review is incomplete, and the run continues |
 | `SHIPYARD_LIVE_PR` | live tests only | An open PR number in the target repo |
+| `SHIPYARD_DASHBOARD_USERS` | for the dashboard | `name:hash,name:hash`, from `shipyard hash-password NAME`. Without it the dashboard refuses every sign-in |
+| `SHIPYARD_DASHBOARD_SECURE_COOKIE` | no | `1` adds `Secure` to the session cookie. Set it whenever the dashboard is served over HTTPS |
+| `SHIPYARD_API_URL` | dashboard only | Read by `dashboard/` (Next.js), not by Shipyard, from the shell or `dashboard/.env.local` (not the root `.env`): where `/api/*` is forwarded. Default `http://127.0.0.1:8001` |
 
 ## GitHub App
 
@@ -222,6 +230,7 @@ shipyard approvals [--pr 12] [--all] [--live]  # merges waiting for a human (--a
 shipyard approve 3 --by alice [--live]      # approve queued merge #3: re-checks head SHA, CI and policy first
 shipyard reject 3 --by alice --reason "..." [--live]  # reject queued merge #3 (never queued again for that commit)
 
+shipyard hash-password alice                # prompts twice; prints the SHIPYARD_DASHBOARD_USERS entry for alice
 shipyard check-app                          # App permissions, event subscriptions, webhook config
 shipyard check-fixtures [DIR ...]           # recordings safe to publish? (default events/recorded/)
 ```
@@ -695,7 +704,7 @@ PR head ─► plan ─────────────────► llm �
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 583 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 611 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -711,7 +720,7 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_events.py` | All three kit fixtures; SHA-based PR resolution left to the handler; ignoring drafts, unhandled actions, other repositories and Shipyard's own bot on `pull_request` (but not Dependabot); PR references from other repositories; rejection of malformed SHAs |
 | `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode gathers context without writing; drafts reached through CI; CI events list every run on the SHA but fetch jobs only for their own |
 | `test_cli.py` | `run --pr 3 --dry-run` summary with triage, review, proposals and summary comment; dry-run is the default; `--json` with trace; `--no-triage`, `--no-review`, `--fresh`; a second run reuses stored results; LLM failure not fatal; triage handoff reaches the review; secrets masked in summary, `--json` and model input; exit codes for missing configuration (2) and GitHub errors (1) |
-| `test_supervisor.py` | Through `handle_event()` with a temp SQLite file. Regressions: other workflows and older attempts are not triaged; older review revisions, older summaries and replaced CI attempts are superseded; a non-mapping `merge:` policy doesn't crash; triage is kept per PR when two PRs share a head; old state files are refused and a v3 file is migrated in place; proposals survive a GitHub error after the review; a merge proposal is withdrawn on a failed re-run and comes back; edits and new revisions invalidate approvals; a late event leaves the summary unchanged; handoffs after a fresh revision; a failed triage is retried once. Both event orders (review then green CI, green CI then review) give exactly one merge proposal and no model call on green CI. A merge is proposed whatever the verdict, and never on failed CI. `pull_request.synchronize.json` makes the old review, merge proposal and pending approval stale, in both orders of the new commit's CI and review. Late CI and late events for the old commit change nothing. A push during the review discards its proposals. The handoff after the review triggers one review revision. A handoff already covered triggers none. CI failing before the review hands off into the first review. Redelivered events make no model calls or rows. A failed review is retried, a stored one reused unless `--fresh`. An App review on GitHub suppresses only `submit_review`. CI status across workflows and attempts. The summary comment, neutralized text and live injection scan. A missing policy blocks the merge proposal. No secret in the database file. Tokens and latency per agent run |
+| `test_supervisor.py` | Through `handle_event()` with a temp SQLite file. Regressions: other workflows and older attempts are not triaged; older review revisions, older summaries and replaced CI attempts are superseded; a non-mapping `merge:` policy doesn't crash; triage is kept per PR when two PRs share a head; old state files are refused and v3 and v4 files are migrated in place; proposals survive a GitHub error after the review; a merge proposal is withdrawn on a failed re-run and comes back; edits and new revisions invalidate approvals; a late event leaves the summary unchanged; handoffs after a fresh revision; a failed triage is retried once. Both event orders (review then green CI, green CI then review) give exactly one merge proposal and no model call on green CI. A merge is proposed whatever the verdict, and never on failed CI. `pull_request.synchronize.json` makes the old review, merge proposal and pending approval stale, in both orders of the new commit's CI and review. Late CI and late events for the old commit change nothing. A push during the review discards its proposals. The handoff after the review triggers one review revision. A handoff already covered triggers none. CI failing before the review hands off into the first review. Redelivered events make no model calls or rows. A failed review is retried, a stored one reused unless `--fresh`. An App review on GitHub suppresses only `submit_review`. CI status across workflows and attempts. The summary comment, neutralized text and live injection scan. A missing policy blocks the merge proposal. No secret in the database file. Tokens and latency per agent run |
 | `test_diff_mapper.py` | Real groundwork PR patches: every commentable line matches the file at the head SHA; no-count hunks, no-newline markers, `++`/`--` content, CRLF, form feeds, renames, removed files, wrong counts |
 | `test_globs.py` | `skip_paths` semantics: `**`, `*`, basename patterns |
 | `test_secret_scan.py` | Provider keys and bearer tokens on the right line; quoted assignments found but code not; PEM blocks as one finding, fully masked, never carried past non-key lines or across hunks; identifiers like `get_prod_configuration` not keys; removed and context lines masked but not reported |
@@ -726,6 +735,7 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_webhook_server.py` | End to end through the server, the worker and a live executor against mocked GitHub: background processing, recording and private file modes; a redelivery writes nothing twice (same and new delivery ID); a failed delivery is processed when redelivered; unfinished deliveries resumed after a restart; drafts and the bot's own PR events ignored; a failed write retried; a dry-run server writes nothing; opened during CI, then a `code_bug` handoff: exactly one review, with the final verdict; one summary comment, edited in place; a flaky run re-run once, its bot-sent attempt 2 reported as confirmed flaky or failed again, never re-run twice; a sanitized recording normalizes like the raw body; a `502` after GitHub applied the review doesn't post it twice; rate limits don't use up attempts, and the saved result keeps the first pass's executions; writes lost to a failed retry are sent on redelivery, once; a restart finishes the writes of an event the supervisor had already recorded; the state-file lock is let go while the worker waits to retry; a busy state file doesn't stall the server |
 | `test_replay.py` | Sanitizing masks secrets and e-mails but keeps what `normalize()` reads; envelope and file modes; unsafe copies not published; kit samples load; order by `received_at`; committed `events/recorded/` passes `check-fixtures`; `check-fixtures` flags a leak without printing it; a masked private key is not flagged, a real one is; `replay` and `replay-dir` run the webhook path in dry run with a new delivery ID each time; replay is dry-run only; live needs the App slug; dry-run and live state files can't be swapped; `serve` needs a secret, and `--live` refuses to start when `check-app` fails; `check-app` accepts least privilege and reports each kind of problem |
 | `test_executor.py` | The writer has exactly the six actions, refuses any other route and any body with a secret, mints a per-action token (`contents: write` only for merge) and sends nothing in dry run; only `shipyard/actions/` imports it. End to end through `handle_event()`: R1 merged once by itself; R5 queued, approved and merged with the reviewed SHA; stale approvals (push, CI change, policy change) refused with nothing sent; a rejection is final; R3 gets no approval, no `automerge`, no merge; protected paths labelled and never merged; a flaky run re-run once, and a forged second re-run blocked; invalid policy writes comments only; policy read from `main` only; repeated events write once; dry-run keys don't block live; timed-out writes reconciled with GitHub; only the App's own summary comment is edited; the R2 key masked in every request; an executor failure leaves the event to be redelivered; the review waits for CI that has not started yet, and is posted at once when no workflow runs for the PR or its only run was skipped; it still waits for a workflow that hasn't started when another one passed |
+| `test_dashboard_api.py` | Every dashboard route needs a session, forged cookies included; the cookie is `HttpOnly` and `SameSite=Strict`, and sign-out ends the session; wrong passwords are throttled (`429`); writes without `X-Shipyard-Request` are refused; no users means no sign-in; passwords are stored as scrypt hashes and `hash-password` never prints the password. Approve merges the reviewed SHA as the signed-in user, whatever `by` the request claims, and only once. A moved head, changed CI or a newly protected path refuses the approval with no merge sent. Reject needs a reason and records the user. A busy state file answers `409` with nothing done. Dry-run approvals say "Would merge". Overview counts, trace, activity filter and paging, the policy view. No planted secret appears in any response. The webhook still needs its signature |
 | `test_workflows.py` | Which workflows run for a PR: `on` as a string, list or mapping; `pull_request_target`; `push` to a head branch in the repository (not a fork's), with `tags`-only pushes excluded and `paths` checked against the head commit; `**/` at the root; patterns it can't evaluate count as running; `?`; `[skip ci]` heads; `pull_request_target` read from the base branch; any error assumes CI; `branches`, `branches-ignore`, `paths`, `paths-ignore` (with `*`, `**` and `!`) and `types`; an incomplete file list never rules a workflow out; only active workflows count, per event they have no run for on the head; a GitHub error assumes CI |
 
 **Live LLM tests.** `test_ci_triage_llm.py` runs the real `roles.ci_triage` model on the C1-C5 logs.
@@ -740,6 +750,77 @@ expected verdict, finding and label. It also checks that the raw secret never re
 **Live tests.** `test_live_github.py` runs against the real App and target repository. It mints a
 token and checks that GitHub granted only read permissions on the target repo alone, loads the policy and labels from `main`, and runs `run --pr` on a real PR. The tests are
 skipped unless `SHIPYARD_LIVE_PR` and the App variables are set.
+
+## Dashboard
+
+A Next.js app in `dashboard/` built from the approved wireframe, in light and dark mode. Pages:
+overview, pull requests, a PR trace (timeline, review, CI, policy), the approval queue, the
+activity log and a read-only policy view.
+
+It talks to the API that `shipyard serve` runs next to the webhook. That API reads the state file
+read-only (`mode=ro`), and serves only the mode the server runs in. The policy view is read from
+the default branch, as the executor reads it.
+
+### Sign-in
+
+1. Create a user: `shipyard hash-password alice`. It asks for the password twice (12 characters
+   or more) and prints a line such as `SHIPYARD_DASHBOARD_USERS=alice:scrypt$...`.
+2. Put that line in `.env`. Separate several users with commas.
+3. Restart `shipyard serve`. It prints the dashboard URL and how many users it loaded.
+
+Passwords are stored only as scrypt hashes. A session lives in the server's memory for 8 hours,
+and a restart signs everyone out. The session cookie is `HttpOnly` and `SameSite=Strict`. Set
+`SHIPYARD_DASHBOARD_SECURE_COOKIE=1` behind HTTPS. Five wrong passwords in a minute lock that user
+name and that client for a minute. Every write needs the `X-Shipyard-Request: 1` header, so a page
+on another site can't make a signed-in browser approve anything.
+
+### Run it
+
+```bash
+shipyard serve --port 8001                      # API + webhook
+cd dashboard && npm install
+SHIPYARD_API_URL=http://127.0.0.1:8001 npm run build
+npm start                                       # http://127.0.0.1:3100 (or `npm run dev` while editing)
+```
+
+The dashboard forwards `/api/*` to `SHIPYARD_API_URL`, so the browser only ever talks to one origin.
+`npm run build` fixes that address into the build: set it again and rebuild if the API moves.
+
+### API
+
+| Method | Path | Returns |
+|---|---|---|
+| POST | `/api/auth/login`, `/api/auth/logout` | sign in (sets the cookie) / sign out |
+| GET | `/api/auth/me` | user, repository, mode, default branch |
+| GET | `/api/overview` | counts, pending approvals, latest agent runs, recent PRs |
+| GET | `/api/prs`, `/api/prs/{n}` | PR statuses / one PR's full trace |
+| GET | `/api/approvals` | pending and resolved approvals |
+| POST | `/api/approvals/{id}/approve` | approve as the signed-in user |
+| POST | `/api/approvals/{id}/reject` | reject with a `reason` |
+| GET | `/api/activity` | audit trail, newest first (`kind`, `before`, `limit`) |
+| GET | `/api/policy` | the policy file from the default branch and the merge rule order |
+
+Every response goes through the secret masker before it leaves the server. The UI renders values
+as text only, never as HTML.
+
+### Approvals
+
+The approver is always the signed-in user. Approve calls the same executor as
+`shipyard approve`: it re-reads the PR head, CI and the policy on the default branch and runs
+`decide()` again. If the head SHA moved, CI changed or the rule now blocks (a protected path, for
+example), the approval is refused and nothing is merged. **A human approval is not permission to
+bypass protected paths or any other blocking rule.** In dry run the button says
+"Approve (dry run)", and the result is "Would merge": nothing is sent to GitHub.
+
+Every approve or reject click is written to the audit log with the user, commit SHA and outcome,
+whatever the outcome was. So is every webhook delivery, agent run, policy decision and executor
+action.
+
+### Differences from the wireframe
+
+- No "Explore demo workspace" link. It skipped sign-in.
+- Sign-in uses a user name, not an e-mail address.
+- All data is real data from the state file, not the wireframe's samples.
 
 ## Design notes
 

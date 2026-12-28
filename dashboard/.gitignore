@@ -1,0 +1,7 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env*.local
+# written by `next dev` (Next.js agent notes), not part of this project
+AGENTS.md

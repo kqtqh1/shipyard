@@ -18,6 +18,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal, Mapping
@@ -61,16 +62,32 @@ def require_live(settings: Settings) -> None:
         raise ConfigError("live mode needs GITHUB_APP_SLUG, so Shipyard can recognize its own comments and events")
 
 
+class StateBusy(RuntimeError):
+    """The state file stayed locked (the worker is handling an event) for longer than the caller waits."""
+
+
 @contextmanager
-def state_lock(db: str) -> Iterator[None]:
-    """An exclusive lock per state file, held while one event or one approval is handled."""
+def state_lock(db: str, timeout: float | None = None) -> Iterator[None]:
+    """An exclusive lock per state file, held while one event or one approval is handled. With a
+    `timeout`, raise StateBusy instead of waiting longer (the dashboard must answer, not hang)."""
     if db == ":memory:":
         yield
         return
     lock_path = Path(f"{db}.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise StateBusy(f"{db} is busy") from None
+                    time.sleep(0.1)
         try:
             yield
         finally:

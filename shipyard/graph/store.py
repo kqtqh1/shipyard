@@ -13,6 +13,11 @@ proposals, pending approvals) is marked `stale`. Results of a new SHA never mix 
 `deliveries` is the webhook's dedupe log (one row per accepted `X-GitHub-Delivery`, including ignored
 ones; a `ping` is answered without a row), and `reruns` follows each re-run Shipyard requested until its new attempt finishes.
 
+`audit_log` is the append-only audit trail (shipyard/audit/ reads it): every delivery, agent run,
+policy decision, executor outcome and human approval or rejection, each with its delivery ID and
+commit SHA where there is one. Rows are only ever inserted, and their details are masked like every
+other value here. `pull_requests` keeps each PR's title, author, branches and size for the dashboard.
+
 A dry run and a live run never share a file (see shipyard/runtime.py): reviews and proposals are not
 split by mode, so a dry run with `--fresh` must not touch the live state.
 """
@@ -29,8 +34,8 @@ from typing import Any, Iterator
 from shipyard.redact import mask_secrets, mask_strings
 
 REVIVABLE = {"proposed", "stale", "withdrawn"}  # proposal states a newer event may bring back
-SCHEMA_VERSION = 4
-MIGRATABLE = {3}  # v3 -> v4 only adds tables
+SCHEMA_VERSION = 5
+MIGRATABLE = {3, 4}  # v3 -> v4 -> v5 only add tables and one column (agent_runs.output)
 
 
 class StateSchemaError(RuntimeError):
@@ -102,9 +107,21 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     id INTEGER PRIMARY KEY, delivery_id TEXT NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL,
     head_sha TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL, prompt_tokens INTEGER,
     completion_tokens INTEGER, total_tokens INTEGER, latency_ms INTEGER NOT NULL, tool_calls TEXT NOT NULL,
-    error TEXT, created_at TEXT NOT NULL
+    error TEXT, created_at TEXT NOT NULL, output TEXT
 );
+CREATE TABLE IF NOT EXISTS pull_requests (
+    repo TEXT NOT NULL, pr INTEGER NOT NULL, title TEXT NOT NULL, author TEXT, head_ref TEXT, base_ref TEXT,
+    head_sha TEXT NOT NULL, state TEXT, draft INTEGER NOT NULL DEFAULT 0, additions INTEGER, deletions INTEGER,
+    changed_files INTEGER, html_url TEXT, updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo, pr)
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT,
+    mode TEXT, delivery_id TEXT, repo TEXT, pr INTEGER, head_sha TEXT, actor TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_log_pr ON audit_log (repo, pr, id);
 """
+AUDIT_KINDS = ("webhook", "agent", "policy", "execution", "human")
 
 
 def now() -> str:
@@ -138,6 +155,9 @@ class Store:
                 "A dry-run state file can be deleted. A live one holds idempotency keys and approvals: keep it, "
                 "and pass another file with --db.")
         self.db.executescript(SCHEMA)
+        columns = {r["name"] for r in self.db.execute("PRAGMA table_info(agent_runs)")}
+        if "output" not in columns:  # a v3 or v4 file: CREATE TABLE IF NOT EXISTS doesn't add columns
+            self.db.execute("ALTER TABLE agent_runs ADD COLUMN output TEXT")
         self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @contextmanager
@@ -153,6 +173,37 @@ class Store:
     def close(self) -> None:
         self.db.close()
 
+    # -- audit trail --------------------------------------------------------------------------------
+
+    def audit(self, kind: str, action: str, *, outcome: str | None = None, repo: str | None = None,
+              pr: int | None = None, sha: str | None = None, delivery_id: str | None = None, actor: str | None = None,
+              mode: str | None = None, detail: Any = None, secrets: set[str] | frozenset[str] = frozenset()) -> None:
+        """Append one audit row. `kind` is one of AUDIT_KINDS; `detail` is masked like every stored value."""
+        if kind not in AUDIT_KINDS:
+            raise ValueError(f"unknown audit kind {kind!r}")
+        self.db.execute(
+            "INSERT INTO audit_log (at, kind, action, outcome, mode, delivery_id, repo, pr, head_sha, actor, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (datetime.now(UTC).isoformat(timespec="milliseconds"), kind, mask_secrets(action),
+             mask_secrets(outcome) if outcome else outcome, mode, delivery_id, repo, pr, sha,
+             mask_secrets(actor) if actor else actor, dump(detail, secrets) if detail is not None else None))
+
+    # -- pull requests ------------------------------------------------------------------------------
+
+    def save_pull(self, repo: str, pr: Any, secrets: set[str] | frozenset[str] = frozenset()) -> None:
+        """What the dashboard shows about a PR (a handler PRSnapshot), title masked."""
+        self.db.execute(
+            "INSERT INTO pull_requests (repo, pr, title, author, head_ref, base_ref, head_sha, state, draft, additions, "
+            "deletions, changed_files, html_url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (repo, pr) DO UPDATE SET title = excluded.title, author = excluded.author, "
+            "head_ref = excluded.head_ref, base_ref = excluded.base_ref, head_sha = excluded.head_sha, "
+            "state = excluded.state, draft = excluded.draft, additions = excluded.additions, "
+            "deletions = excluded.deletions, changed_files = excluded.changed_files, html_url = excluded.html_url, "
+            "updated_at = excluded.updated_at",
+            (repo, pr.number, mask_strings(pr.title, secrets), pr.author, pr.head_ref, pr.base_ref, pr.head_sha,
+             "merged" if pr.merged else pr.state, int(pr.draft), pr.additions, pr.deletions,
+             pr.changed_files if pr.changed_files is not None else len(pr.files), pr.html_url, now()))
+
     # -- events ---------------------------------------------------------------------------------
 
     def event_seen(self, delivery_id: str) -> bool:
@@ -160,9 +211,12 @@ class Store:
         return row is not None and row["outcome"] is not None
 
     def record_event(self, delivery_id: str, repo: str, pr: int, kind: str, action: str, sha: str) -> None:
-        self.db.execute(
+        cursor = self.db.execute(
             "INSERT OR IGNORE INTO events (delivery_id, repo, pr, kind, action, head_sha, received_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)", (delivery_id, repo, pr, kind, action, sha, now()))
+        if cursor.rowcount:
+            self.audit("webhook", f"{kind}.{action}", outcome="processing", repo=repo, pr=pr, sha=sha,
+                       delivery_id=delivery_id)
 
     def finish_event(self, delivery_id: str, outcome: dict[str, Any]) -> None:
         self.db.execute("UPDATE events SET outcome = ? WHERE delivery_id = ?", (dump(outcome), delivery_id))
@@ -432,6 +486,11 @@ class Store:
             args.append(dump(result))
         cursor = self.db.execute(f"UPDATE approvals SET {', '.join(sets)} WHERE id = ? AND state = ?",
                                  (*args, approval_id, from_state))
+        if cursor.rowcount == 1 and by is None and to_state in ("stale", "refused", "withdrawn"):
+            # Shipyard itself retired a pending approval; a human's own decisions are audited by the executor.
+            row = self.db.execute("SELECT repo, pr, head_sha, mode FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+            self.audit("policy", "approval", outcome=to_state, repo=row["repo"], pr=row["pr"], sha=row["head_sha"],
+                       mode=row["mode"], detail={"approval_id": approval_id, "reason": reason})
         return cursor.rowcount == 1
 
     # -- policy decisions and executions ------------------------------------------------------------
@@ -452,6 +511,9 @@ class Store:
             "labels, mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (delivery_id, repo, pr, sha, proposal_key, action, decision.outcome, decision.rule_id, reasons, labels,
              mode, now()))
+        self.audit("policy", action, outcome=decision.outcome, repo=repo, pr=pr, sha=sha, delivery_id=delivery_id,
+                   mode=mode, detail={"rule_id": decision.rule_id, "reasons": list(decision.reasons),
+                                      "labels": list(decision.labels), "proposal_key": proposal_key})
 
     def decisions(self, repo: str, pr: int) -> list[dict[str, Any]]:
         rows = self.db.execute("SELECT * FROM decisions WHERE repo = ? AND pr = ? ORDER BY id", (repo, pr)).fetchall()
@@ -528,6 +590,8 @@ class Store:
                 db.execute("INSERT INTO deliveries (delivery_id, event, action, received_at, raw_path, status, "
                            "updated_at) VALUES (?, ?, ?, ?, ?, 'received', ?)",
                            (delivery_id, event, action, received_at, raw_path, stamp))
+                self.audit("webhook", f"{event}.{action}" if action else event, outcome="verified",
+                           delivery_id=delivery_id)
                 return "new"
             if row["status"] != "failed":
                 return "duplicate"
@@ -540,6 +604,13 @@ class Store:
         self.db.execute("UPDATE deliveries SET status = ?, detail = ?, pr = COALESCE(?, pr), updated_at = ?, "
                         "attempts = attempts + (? = 'processing') WHERE delivery_id = ?",
                         (status, mask_secrets(detail) if detail else None, pr, now(), status, delivery_id))
+        if status in ("done", "ignored", "failed"):
+            row = self.db.execute("SELECT event, action, pr FROM deliveries WHERE delivery_id = ?",
+                                  (delivery_id,)).fetchone()
+            if row is not None:
+                name = f"{row['event']}.{row['action']}" if row["action"] else row["event"]
+                self.audit("webhook", name, outcome=status, pr=row["pr"], delivery_id=delivery_id,
+                           detail={"detail": detail} if detail else None)
 
     def delivery(self, delivery_id: str) -> dict[str, Any] | None:
         row = self.db.execute("SELECT * FROM deliveries WHERE delivery_id = ?", (delivery_id,)).fetchone()
@@ -588,14 +659,24 @@ class Store:
 
     # -- observability ----------------------------------------------------------------------------
 
-    def record_agent_runs(self, delivery_id: str, repo: str, pr: int, sha: str, trace: list[Any]) -> None:
+    def record_agent_runs(self, delivery_id: str, repo: str, pr: int, sha: str, trace: list[Any],
+                          output: Any = None, secrets: set[str] | frozenset[str] = frozenset()) -> None:
+        """One row per model call. `output`: the agent's structured result (masked), kept on its last call."""
         stamp = now()
+        out = dump(output, secrets) if output is not None else None
         self.db.executemany(
             "INSERT INTO agent_runs (delivery_id, repo, pr, head_sha, role, model, prompt_tokens, completion_tokens, "
-            "total_tokens, latency_ms, tool_calls, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "total_tokens, latency_ms, tool_calls, error, created_at, output) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(delivery_id, repo, pr, sha, c.role, c.model, c.prompt_tokens, c.completion_tokens, c.total_tokens,
-              c.latency_ms, json.dumps(c.tool_calls), mask_secrets(c.error) if c.error else None, stamp)
-             for c in trace])
+              c.latency_ms, json.dumps(c.tool_calls), mask_secrets(c.error) if c.error else None, stamp,
+              out if i == len(trace) - 1 else None)
+             for i, c in enumerate(trace)])
+        for c in trace:
+            self.audit("agent", c.role, outcome="error" if c.error else "ok", repo=repo, pr=pr, sha=sha,
+                       delivery_id=delivery_id,
+                       detail={"model": c.model, "total_tokens": c.total_tokens, "latency_ms": c.latency_ms,
+                               "tool_calls": list(c.tool_calls), "error": c.error})
 
     def agent_runs(self, repo: str, pr: int) -> list[dict[str, Any]]:
         rows = self.db.execute("SELECT * FROM agent_runs WHERE repo = ? AND pr = ? ORDER BY id", (repo, pr)).fetchall()

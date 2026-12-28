@@ -191,6 +191,7 @@ def build_supervisor(deps: SupervisorDeps):
             notes.append(f"delivery {state['delivery_id']} was already processed: nothing new is done")
         else:
             store.record_event(state["delivery_id"], repo, pr.number, event.kind, event.action, event.head_sha)
+            store.save_pull(repo, pr, secrets)
             invalidated = store.set_head(repo, pr.number, pr.head_sha)
             if invalidated:
                 notes.append("new head " + pr.head_sha[:7] + ": marked stale "
@@ -237,7 +238,8 @@ def build_supervisor(deps: SupervisorDeps):
         for run, job in state["triage_jobs"]:
             result = deps.triage(job, run, ctx.pr, ctx.policy, ctx.labels)
             store.save_triage(repo, ctx.pr.number, state["head_sha"], result, state["secrets"])
-            store.record_agent_runs(state["delivery_id"], repo, ctx.pr.number, state["head_sha"], result.trace)
+            store.record_agent_runs(state["delivery_id"], repo, ctx.pr.number, state["head_sha"], result.trace,
+                                    output=result.model_dump(mode="json", exclude={"trace"}), secrets=state["secrets"])
             results.append(result)
             calls += result.trace
         return {"triage": results, "llm_ran": state["llm_ran"] or bool(calls), "route": [*state["route"], "triage"],
@@ -254,7 +256,8 @@ def build_supervisor(deps: SupervisorDeps):
         sha = state["head_sha"]
         handoffs = current_handoffs(state)
         result = deps.review(ctx.pr, ctx.policy, ctx.labels, handoffs)
-        store.record_agent_runs(state["delivery_id"], repo, ctx.pr.number, sha, result.trace)
+        store.record_agent_runs(state["delivery_id"], repo, ctx.pr.number, sha, result.trace,
+                                output=result.model_dump(mode="json", exclude={"trace"}), secrets=state["secrets"])
         revision = store.save_review(repo, ctx.pr.number, sha, result, handoffs, state["secrets"])
         notes = [*state["notes"], f"review revision {revision}: {state['review_reason']}"]
         return {"review": result, "llm_ran": True, "notes": notes, "route": [*state["route"], "review"],

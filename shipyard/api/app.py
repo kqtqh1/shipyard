@@ -1,4 +1,4 @@
-"""FastAPI app: `POST /webhooks/github` (and `GET /healthz`). Dashboard endpoints come later.
+"""FastAPI app: `POST /webhooks/github`, `GET /healthz` and the dashboard API under `/api` (dashboard.py).
 
 For each delivery, in this order:
 
@@ -28,6 +28,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from shipyard.api.dashboard import DashboardConfig, build_router
 from shipyard.api.worker import Worker
 from shipyard.config import Settings
 from shipyard.events.recorder import EventRecorder
@@ -42,7 +43,8 @@ def _reply(code: int, **body: object) -> JSONResponse:
     return JSONResponse(status_code=code, content=body)
 
 
-def create_app(settings: Settings, *, worker: Worker, db: str, recorder: EventRecorder, mode: str) -> FastAPI:
+def create_app(settings: Settings, *, worker: Worker, db: str, recorder: EventRecorder, mode: str,
+               dashboard: DashboardConfig | None = None) -> FastAPI:
     if settings.webhook_secret is None or not settings.webhook_secret.get_secret_value():
         raise ValueError("GITHUB_WEBHOOK_SECRET is not set: the webhook can't authenticate deliveries")
     secret = settings.webhook_secret.get_secret_value().encode()
@@ -79,6 +81,9 @@ def create_app(settings: Settings, *, worker: Worker, db: str, recorder: EventRe
             app.state.store.close()
 
     app = FastAPI(title="Shipyard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+    if dashboard is not None:
+        app.include_router(build_router(settings, db=db, mode=mode, config=dashboard))
 
     @app.get("/healthz")
     async def healthz() -> dict:

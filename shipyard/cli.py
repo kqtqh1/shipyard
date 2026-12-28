@@ -6,7 +6,8 @@
     shipyard run --pr 12 --live                 ... and send the allowed GitHub writes
     shipyard replay events/recorded/<delivery_id>.json --dry-run    a recorded webhook delivery, same path
     shipyard replay-dir events/recorded/ --dry-run                  every recording, oldest first
-    shipyard serve [--live]                     the webhook server (POST /webhooks/github)
+    shipyard serve [--live]                     the webhook server (POST /webhooks/github) and dashboard API (/api)
+    shipyard hash-password NAME                 a dashboard user's SHIPYARD_DASHBOARD_USERS entry (prompts)
     shipyard approvals [--pr 12] [--live]       merges waiting for a human (and decided ones)
     shipyard approve 3 --by NAME [--live]       approve queued merge #3: re-checks SHA, CI and policy first
     shipyard reject 3 --by NAME --reason TEXT   reject queued merge #3
@@ -23,9 +24,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+
+from typing import Callable
 
 import httpx
 from dotenv import load_dotenv
@@ -311,6 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check-app", help="check the GitHub App's permissions, events and webhook settings")
     fixtures = sub.add_parser("check-fixtures", help="check recordings for secrets before publishing them")
     fixtures.add_argument("directories", nargs="*", type=Path, default=[Path(RECORDED_DIR)])
+    hashing = sub.add_parser("hash-password", help="print a dashboard user's SHIPYARD_DASHBOARD_USERS entry")
+    hashing.add_argument("name")
     return parser
 
 
@@ -331,7 +337,7 @@ def cmd_approve(args: argparse.Namespace, executor: Executor) -> int:
           + (f" ({outcome.rule_id})" if outcome.rule_id else "") + f": {outcome.reason}")
     if outcome.record is not None:
         print(format_execution(outcome.record))
-    return 0 if outcome.status in ("merged", "dry_run") or args.command == "reject" else 1
+    return 0 if outcome.status in ("merged", "dry_run", "rejected") else 1
 
 
 def cmd_check_fixtures(args: argparse.Namespace) -> int:
@@ -367,11 +373,36 @@ def _replay_one(path: Path, recording: Recording, settings: Settings, reader: Gi
                         dry_run=True, supervisor=supervisor)
 
 
+def cmd_hash_password(args: argparse.Namespace, prompt: Callable[[str], str] | None = None) -> int:
+    """Prompt for a password and print the SHIPYARD_DASHBOARD_USERS entry. The password is not echoed
+    or stored; only its scrypt hash is printed, for the user to put in .env themselves."""
+    import getpass
+
+    from shipyard.api.auth import hash_password, valid_name
+
+    if not valid_name(args.name):
+        print("the name may use letters, digits and . _ - @ (at most 64)", file=sys.stderr)
+        return 2
+    ask = prompt or getpass.getpass
+    password = ask(f"Password for {args.name}: ")
+    if len(password) < 12:
+        print("use at least 12 characters", file=sys.stderr)
+        return 2
+    if ask("Again: ") != password:
+        print("the passwords differ", file=sys.stderr)
+        return 2
+    print(f"SHIPYARD_DASHBOARD_USERS={args.name}:{hash_password(password)}")
+    print("Add it to .env (separate several users with commas), then restart `shipyard serve`.", file=sys.stderr)
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace, settings: Settings, reader: GitHubReader, mode: Mode, db: str,
               agents: tuple, http: httpx.Client | None = None) -> int:
     import uvicorn
 
     from shipyard.api.app import create_app
+    from shipyard.api.auth import Auth
+    from shipyard.api.dashboard import DashboardConfig
     from shipyard.api.worker import Worker, WorkerConfig
 
     if settings.webhook_secret is None:
@@ -388,8 +419,13 @@ def cmd_serve(args: argparse.Namespace, settings: Settings, reader: GitHubReader
     recorder = EventRecorder(RECORDED_DIR, RAW_DIR, SecretMaskingFilter.known())
     worker = Worker(WorkerConfig(settings=settings, mode=mode, db=db, recorder=recorder, outputs_dir=OUTPUTS_DIR,
                                  make_reader=lambda: reader, make_agents=lambda _reader: agents, http=http))
-    app = create_app(settings, worker=worker, db=db, recorder=recorder, mode=mode)
+    auth = Auth.from_env(os.environ)
+    dashboard_reader = build_reader(settings)  # its own client: dashboard requests run beside the worker
+    app = create_app(settings, worker=worker, db=db, recorder=recorder, mode=mode,
+                     dashboard=DashboardConfig(auth=auth, make_reader=lambda: dashboard_reader, http=http))
     print(f"Shipyard webhook server, {mode} mode: POST http://{args.host}:{args.port}/webhooks/github")
+    print(f"Dashboard API: http://{args.host}:{args.port}/api ({len(auth.users)} user(s) configured)"
+          + ("" if auth.users else "; add one with `shipyard hash-password NAME`"))
     uvicorn.run(app, host=args.host, port=args.port, log_config=None, workers=1)
     return 0
 
@@ -400,6 +436,8 @@ def main(
     args = build_parser().parse_args(argv)
     if args.command == "check-fixtures":  # needs no GitHub App configuration
         return cmd_check_fixtures(args)
+    if args.command == "hash-password":
+        return cmd_hash_password(args)
     load_dotenv(".env", override=False)  # cwd only; never walk up into parent folders
     try:
         settings = load_settings()

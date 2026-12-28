@@ -88,7 +88,7 @@ class ExecutionRecord(BaseModel):
 
 class ApprovalOutcome(BaseModel):
     approval_id: int
-    status: Literal["merged", "dry_run", "refused", "failed"]
+    status: Literal["merged", "dry_run", "rejected", "refused", "failed"]
     reason: str
     rule_id: str | None = None
     record: ExecutionRecord | None = None
@@ -119,6 +119,7 @@ class Executor:
         self.store, self.reader, self.writer, self.settings = store, reader, writer, settings
         self.repo = settings.target_repo
         self.mode = "dry_run" if writer.dry_run else "live"
+        self._audit_context: dict[str, Any] = {}  # delivery and head of the event (or approval) being handled
 
     # -- facts ---------------------------------------------------------------------------------------
 
@@ -148,6 +149,7 @@ class Executor:
         """Decide and act on every stored proposal for the PR's current head."""
         snap = self.snapshot(pr_number)
         facts = snap.facts
+        self._audit_context = {"delivery_id": delivery_id, "pr": pr_number, "sha": facts.head_sha}
         proposals = self.store.proposals(self.repo, pr_number, sha=facts.head_sha, state="proposed")
         proposals.sort(key=lambda p: (ORDER.get(p["action"], 9), p["id"]))
         records: list[ExecutionRecord] = []
@@ -155,6 +157,9 @@ class Executor:
         # Labels from facts, not from an agent: the merge rules' (C5: protected-path even with red CI), and
         # injection found by the live scan (a description edited after the review is labelled too).
         merge_view = decide(ActionRequest(action="merge", sha=facts.head_sha), facts, snap.policy, snap.policy_problem)
+        # the head's merge decision, kept even when no merge is proposed (so "Blocked · rule" is on record)
+        self.store.record_decision(self.repo, facts.pr, facts.head_sha, "merge", merge_view, mode=self.mode,
+                                   delivery_id=delivery_id)
         labels = list(merge_view.labels) + ([INJECTION_LABEL] if facts.injection_suspected else [])
         if labels:
             records.append(self._labels(snap, labels, "policy facts: " + merge_view.rule_id, delivery_id))
@@ -235,7 +240,34 @@ class Executor:
     # -- approvals -----------------------------------------------------------------------------------
 
     def approve(self, approval_id: int, approver: str) -> ApprovalOutcome:
-        """A human approved a queued merge: re-check SHA, CI and policy, then merge the reviewed SHA."""
+        """A human approved a queued merge: re-check SHA, CI and policy, then merge the reviewed SHA.
+        Approval never overrides the policy: a BLOCK (protected path, red CI, ...) is refused."""
+        outcome = self._approve(approval_id, approver)
+        self._audit_human("approve", approval_id, approver, outcome)
+        return outcome
+
+    def reject(self, approval_id: int, approver: str, reason: str) -> ApprovalOutcome:
+        if not reason.strip():
+            outcome = ApprovalOutcome(approval_id=approval_id, status="refused", reason="a rejection needs a reason")
+        elif self.store.transition_approval(approval_id, "pending", "rejected", by=approver, reason=reason):
+            outcome = ApprovalOutcome(approval_id=approval_id, status="rejected", reason=f"rejected by {approver}: {reason}")
+        else:
+            a = self.store.approval(approval_id)
+            outcome = ApprovalOutcome(approval_id=approval_id, status="refused",
+                                      reason=f"the approval is {a['state']}" if a else "no such approval")
+        self._audit_human("reject", approval_id, approver, outcome)
+        return outcome
+
+    def _audit_human(self, action: str, approval_id: int, approver: str, outcome: ApprovalOutcome) -> None:
+        """Every approve or reject click, whatever came of it: who, which commit, what happened."""
+        a = self.store.approval(approval_id)
+        self.store.audit("human", action, outcome=outcome.status, repo=self.repo, pr=a["pr"] if a else None,
+                         sha=a["head_sha"] if a else None, actor=approver, mode=self.mode,
+                         delivery_id=f"approval:{approval_id}",
+                         detail={"approval_id": approval_id, "reason": outcome.reason, "rule_id": outcome.rule_id,
+                                 "proposal_key": a["proposal_key"] if a else None})
+
+    def _approve(self, approval_id: int, approver: str) -> ApprovalOutcome:
         a = self.store.approval(approval_id)
         if a is None:
             return ApprovalOutcome(approval_id=approval_id, status="refused", reason="no such approval")
@@ -245,6 +277,7 @@ class Executor:
             return ApprovalOutcome(approval_id=approval_id, status="refused", reason=f"the approval is {a['state']}")
         snap = self.snapshot(a["pr"])
         facts = snap.facts
+        self._audit_context = {"delivery_id": f"approval:{approval_id}", "pr": a["pr"], "sha": facts.head_sha}
         if facts.head_sha != a["head_sha"]:
             outcome = self._refuse(a, f"the PR moved from {a['head_sha'][:7]} to {facts.head_sha[:7]} after it was "
                                       "queued: the approved commit is not the one that would be merged")
@@ -269,13 +302,6 @@ class Executor:
         status = ("dry_run" if self.mode == "dry_run" else "merged") if ok else "failed"
         return ApprovalOutcome(approval_id=approval_id, status=status, reason=record.detail,
                                rule_id=decision.rule_id, record=record)
-
-    def reject(self, approval_id: int, approver: str, reason: str) -> ApprovalOutcome:
-        if not self.store.transition_approval(approval_id, "pending", "rejected", by=approver, reason=reason):
-            a = self.store.approval(approval_id)
-            return ApprovalOutcome(approval_id=approval_id, status="refused",
-                                   reason=f"the approval is {a['state']}" if a else "no such approval")
-        return ApprovalOutcome(approval_id=approval_id, status="refused", reason=f"rejected by {approver}: {reason}")
 
     def _refuse(self, a: dict[str, Any], reason: str, *, rule_id: str | None = None,
                 state: str | None = "stale") -> ApprovalOutcome:
@@ -433,8 +459,15 @@ class Executor:
 
     def _record(self, key: str | None, action: str, decision: Decision, status: Status, detail: str,
                 **extra: Any) -> ExecutionRecord:
-        return ExecutionRecord(proposal_key=key, action=action, outcome=decision.outcome, rule_id=decision.rule_id,
-                               reasons=decision.reasons, status=status, detail=detail, **extra)
+        """Every executor outcome goes through here, and into the audit trail."""
+        record = ExecutionRecord(proposal_key=key, action=action, outcome=decision.outcome, rule_id=decision.rule_id,
+                                 reasons=decision.reasons, status=status, detail=detail, **extra)
+        ctx = self._audit_context
+        self.store.audit("execution", action, outcome=status, repo=self.repo, pr=ctx.get("pr"), sha=ctx.get("sha"),
+                         delivery_id=ctx.get("delivery_id"), mode=self.mode,
+                         detail={"detail": detail, "rule_id": decision.rule_id, "proposal_key": key,
+                                 "idempotency_key": extra.get("idempotency_key"), "request": extra.get("request")})
+        return record
 
 
 def build_executor(settings: Settings, store: Store, reader: GitHubReader, *, dry_run: bool = True,

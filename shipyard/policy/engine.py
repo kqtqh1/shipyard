@@ -47,6 +47,18 @@ from shipyard.policy.facts import Facts
 from shipyard.policy.schema import COMMENT_ACTIONS, FORBIDDEN_ACTIONS, WRITE_ACTIONS, PolicyFile
 
 Outcome = Literal["ALLOW", "NEEDS_APPROVAL", "BLOCK"]
+# The merge rules in the order `_merge` checks them (first match wins), for the dashboard's policy view.
+MERGE_RULES: list[tuple[str, str, Outcome]] = [
+    ("MERGE-STALE-SHA", "The reviewed commit is not the current head", "BLOCK"),
+    ("MERGE-CI-NOT-GREEN", "CI on the head commit is not successful", "BLOCK"),
+    ("MERGE-INJECTION", "Prompt injection suspected", "BLOCK"),
+    ("MERGE-VERDICT", "The review is not an approval, or is incomplete", "BLOCK"),
+    ("MERGE-FILES-UNVERIFIED", "The changed-file list is empty or incomplete", "BLOCK"),
+    ("MERGE-T2-PROTECTED-PATH", "A changed file matches protected_paths", "BLOCK"),
+    ("MERGE-T1-LARGE", "More changed lines than large_pr_lines", "NEEDS_APPROVAL"),
+    ("MERGE-T0-AUTO", "Auto-merge on, only allowed_paths, no tests, at most max_changed_lines", "ALLOW"),
+    ("MERGE-T1-DEFAULT", "Any other change", "NEEDS_APPROVAL"),
+]
 PROTECTED_LABEL = "protected-path"
 LARGE_LABEL = "size/XL"
 
