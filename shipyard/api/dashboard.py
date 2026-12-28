@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from shipyard.actions import build_executor
-from shipyard.api.auth import COOKIE, CSRF_HEADER, SESSION_TTL, Auth
+from shipyard.api.auth import COOKIE, CSRF_HEADER, SESSION_TTL, Auth, LockedOut
 from shipyard.audit import AuditReader, connect_readonly
 from shipyard.config import SecretMaskingFilter, Settings
 from shipyard.github.errors import GitHubError
@@ -101,9 +101,10 @@ def build_router(settings: Settings, *, db: str, mode: str, config: DashboardCon
         if not auth.users:
             raise HTTPException(503, "no dashboard users are configured (SHIPYARD_DASHBOARD_USERS)")
         client = request.client.host if request.client else "unknown"
-        if auth.locked_out(f"user:{body.username[:64]}", f"client:{client}"):
-            raise HTTPException(429, "too many failed sign-ins; wait a minute")
-        token = auth.sign_in(body.username, body.password, client)
+        try:
+            token = auth.sign_in(body.username, body.password, client)
+        except LockedOut:
+            raise HTTPException(429, "too many failed sign-ins; wait a minute") from None
         if token is None:
             log.warning("dashboard sign-in failed")
             raise HTTPException(401, "wrong user name or password")

@@ -6,7 +6,7 @@ import { useRepoLabel } from "@/components/session";
 import { ErrorNote, Hero, Loading } from "@/components/ui";
 import { api, type PRSummary } from "@/lib/api";
 
-const FILTERS: PRSummary["status"][] = ["Needs approval", "Merged", "Would merge", "Blocked", "Rejected", "Allowed", "Waiting"];
+const FILTERS: PRSummary["status"][] = ["Needs approval", "Merged", "Would merge", "Blocked", "Rejected", "Allowed", "Waiting", "Closed"];
 
 export default function PullRequestsPage() {
   const repo = useRepoLabel();

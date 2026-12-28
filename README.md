@@ -704,7 +704,7 @@ PR head ─► plan ─────────────────► llm �
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 611 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 628 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -736,6 +736,7 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_replay.py` | Sanitizing masks secrets and e-mails but keeps what `normalize()` reads; envelope and file modes; unsafe copies not published; kit samples load; order by `received_at`; committed `events/recorded/` passes `check-fixtures`; `check-fixtures` flags a leak without printing it; a masked private key is not flagged, a real one is; `replay` and `replay-dir` run the webhook path in dry run with a new delivery ID each time; replay is dry-run only; live needs the App slug; dry-run and live state files can't be swapped; `serve` needs a secret, and `--live` refuses to start when `check-app` fails; `check-app` accepts least privilege and reports each kind of problem |
 | `test_executor.py` | The writer has exactly the six actions, refuses any other route and any body with a secret, mints a per-action token (`contents: write` only for merge) and sends nothing in dry run; only `shipyard/actions/` imports it. End to end through `handle_event()`: R1 merged once by itself; R5 queued, approved and merged with the reviewed SHA; stale approvals (push, CI change, policy change) refused with nothing sent; a rejection is final; R3 gets no approval, no `automerge`, no merge; protected paths labelled and never merged; a flaky run re-run once, and a forged second re-run blocked; invalid policy writes comments only; policy read from `main` only; repeated events write once; dry-run keys don't block live; timed-out writes reconciled with GitHub; only the App's own summary comment is edited; the R2 key masked in every request; an executor failure leaves the event to be redelivered; the review waits for CI that has not started yet, and is posted at once when no workflow runs for the PR or its only run was skipped; it still waits for a workflow that hasn't started when another one passed |
 | `test_dashboard_api.py` | Every dashboard route needs a session, forged cookies included; the cookie is `HttpOnly` and `SameSite=Strict`, and sign-out ends the session; wrong passwords are throttled (`429`); writes without `X-Shipyard-Request` are refused; no users means no sign-in; passwords are stored as scrypt hashes and `hash-password` never prints the password. Approve merges the reviewed SHA as the signed-in user, whatever `by` the request claims, and only once. A moved head, changed CI or a newly protected path refuses the approval with no merge sent. Reject needs a reason and records the user. A busy state file answers `409` with nothing done. Dry-run approvals say "Would merge". Overview counts, trace, activity filter and paging, the policy view. No planted secret appears in any response. The webhook still needs its signature |
+| `test_review_fixes.py` | A PR waiting for CI shows "Waiting", red CI "Blocked"; a close withdraws the approval with no model call or write, and a reopen queues a new one; the trace keeps the newest rows; injection is reported for the current head only; `types: [opened]` isn't waited for after a push; parallel sign-ins stay within the limit; a chunked body is cut off at the limit |
 | `test_workflows.py` | Which workflows run for a PR: `on` as a string, list or mapping; `pull_request_target`; `push` to a head branch in the repository (not a fork's), with `tags`-only pushes excluded and `paths` checked against the head commit; `**/` at the root; patterns it can't evaluate count as running; `?`; `[skip ci]` heads; `pull_request_target` read from the base branch; any error assumes CI; `branches`, `branches-ignore`, `paths`, `paths-ignore` (with `*`, `**` and `!`) and `types`; an incomplete file list never rules a workflow out; only active workflows count, per event they have no run for on the head; a GitHub error assumes CI |
 
 **Live LLM tests.** `test_ci_triage_llm.py` runs the real `roles.ci_triage` model on the C1-C5 logs.
@@ -771,7 +772,10 @@ the default branch, as the executor reads it.
 Passwords are stored only as scrypt hashes. A session lives in the server's memory for 8 hours,
 and a restart signs everyone out. The session cookie is `HttpOnly` and `SameSite=Strict`. Set
 `SHIPYARD_DASHBOARD_SECURE_COOKIE=1` behind HTTPS. Five wrong passwords in a minute lock that user
-name and that client for a minute. Every write needs the `X-Shipyard-Request: 1` header, so a page
+name for a minute (and that client, when it isn't on this machine), and 30 across all names lock
+sign-in for everyone. Attempts are counted before the password is checked, so parallel requests
+can't get past the limit. Request bodies are capped before anything reads them: 64 KB on `/api`,
+25 MB on the webhook. Every write needs the `X-Shipyard-Request: 1` header, so a page
 on another site can't make a signed-in browser approve anything.
 
 ### Run it
@@ -802,6 +806,12 @@ The dashboard forwards `/api/*` to `SHIPYARD_API_URL`, so the browser only ever 
 
 Every response goes through the secret masker before it leaves the server. The UI renders values
 as text only, never as HTML.
+
+### Closed pull requests
+
+A `pull_request.closed` event is recorded and nothing else runs: no agent, comment or write. Pending
+approvals for the PR are withdrawn and it shows as "Merged" or "Closed". Reopening it queues a new
+approval once it qualifies again.
 
 ### Approvals
 

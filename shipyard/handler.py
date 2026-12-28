@@ -135,7 +135,7 @@ def handle_event(
         log.info("resolved PR #%s from head SHA %s", normalized.pr_number, normalized.head_sha[:7])
 
     pr = fetch_pr_snapshot(reader, normalized.pr_number)
-    if pr.draft:  # pull_request events are filtered in normalize(); CI events reach here for drafts too
+    if pr.draft and normalized.action != "closed":  # normalize() filters pull_request drafts; CI events reach here too
         log.info("ignored delivery %s: PR #%s is a draft", delivery_id, pr.number)
         return HandleResult(status="ignored", reason="draft pull request", delivery_id=delivery_id)
     stale = pr.head_sha != normalized.head_sha

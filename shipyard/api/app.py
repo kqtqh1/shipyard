@@ -29,6 +29,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from shipyard.api.dashboard import DashboardConfig, build_router
+from shipyard.api.limits import BodyLimit
 from shipyard.api.worker import Worker
 from shipyard.config import Settings
 from shipyard.events.recorder import EventRecorder
@@ -37,6 +38,7 @@ from shipyard.graph.store import Store
 
 log = logging.getLogger(__name__)
 EVENT_NAME = re.compile(r"^[a-z_]{1,64}$")
+MAX_API_BODY_BYTES = 64 * 1024  # sign-in and a rejection reason
 
 
 def _reply(code: int, **body: object) -> JSONResponse:
@@ -82,6 +84,8 @@ def create_app(settings: Settings, *, worker: Worker, db: str, recorder: EventRe
 
     app = FastAPI(title="Shipyard", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
+    app.add_middleware(BodyLimit, max_bytes=MAX_BODY_BYTES, prefixes={"/api/": MAX_API_BODY_BYTES})
+
     if dashboard is not None:
         app.include_router(build_router(settings, db=db, mode=mode, config=dashboard))
 
@@ -91,12 +95,7 @@ def create_app(settings: Settings, *, worker: Worker, db: str, recorder: EventRe
 
     @app.post("/webhooks/github")
     async def github_webhook(request: Request) -> JSONResponse:
-        length = request.headers.get("content-length")
-        if length is not None and (not length.isdigit() or int(length) > MAX_BODY_BYTES):
-            return _reply(413, detail="payload too large")
-        body = await request.body()
-        if len(body) > MAX_BODY_BYTES:
-            return _reply(413, detail="payload too large")
+        body = await request.body()  # capped by BodyLimit
         if not verify_signature(secret, body, request.headers.get("x-hub-signature-256")):
             log.warning("rejected a webhook with a missing or invalid signature")
             return _reply(401, detail="invalid signature")

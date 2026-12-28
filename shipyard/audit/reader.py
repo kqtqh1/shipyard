@@ -101,11 +101,13 @@ class AuditReader:
         return row is not None
 
     def _status(self, pr: int, sha: str | None, pull: dict[str, Any] | None, decision: dict[str, Any] | None,
-                approvals: list[dict[str, Any]]) -> str:
+                approvals: list[dict[str, Any]], ci: str, reviewed: bool) -> str:
         """One word for where the PR stands, as the dashboard shows it."""
         dry = self.mode == "dry_run"
         if pull and pull.get("state") == "merged":
             return "Merged"
+        if pull and pull.get("state") == "closed":
+            return "Closed"
         for a in approvals:
             if a["head_sha"] != sha:
                 continue
@@ -119,6 +121,12 @@ class AuditReader:
             return "Would merge" if dry else "Merged"
         if decision is None:
             return "Waiting"
+        # The engine blocks a head that is only not ready yet; red CI stays "Blocked".
+        rule = decision["rule_id"]
+        if decision["outcome"] == "BLOCK" and ci != "failure" and (
+                (rule == "MERGE-STALE-SHA" and not reviewed)
+                or (rule == "MERGE-CI-NOT-GREEN" and ci in ("pending", "none"))):
+            return "Waiting"
         return {"BLOCK": "Blocked", "NEEDS_APPROVAL": "Needs approval", "ALLOW": "Allowed"}[decision["outcome"]]
 
     def _summary(self, pr: int) -> dict[str, Any]:
@@ -130,6 +138,7 @@ class AuditReader:
         approvals = self._approvals(pr)
         updated = self.conn.execute(
             "SELECT MAX(received_at) AS t FROM events WHERE repo = ? AND pr = ?", (self.repo, pr)).fetchone()["t"]
+        ci = self._ci(sha)["state"]
         return {
             "number": pr,
             "title": (pull or {}).get("title"),
@@ -141,10 +150,10 @@ class AuditReader:
             "deletions": (pull or {}).get("deletions"),
             "changed_files": (pull or {}).get("changed_files"),
             "head_sha": sha,
-            "ci": self._ci(sha)["state"],
+            "ci": ci,
             "review": review["verdict"] if review else None,
             "triage": sorted({t["category"] for t in triage}),
-            "status": self._status(pr, sha, pull, decision, approvals),
+            "status": self._status(pr, sha, pull, decision, approvals, ci, review is not None),
             "rule_id": decision["rule_id"] if decision else None,
             "reasons": decision["reasons"] if decision else [],
             "labels": decision["labels"] if decision else [],
@@ -178,11 +187,19 @@ class AuditReader:
             "decisions": decisions,
             "executions": executions,
             "agent_runs": agent_runs,
-            "timeline": self.activity(pr=pr, limit=ACTIVITY_LIMIT, newest_first=False),
-            "injection_suspected": any("prompt-injection-suspected" in (d["labels"] or []) or
-                                       d["rule_id"] in ("MERGE-INJECTION", "REVIEW-INJECTION") for d in decisions),
+            "timeline": self.activity(pr=pr, limit=ACTIVITY_LIMIT)[::-1],  # the newest rows, oldest first
+            # the current head only: a later commit may have removed the injected text
+            "injection_suspected": self._injection(sha, decisions, self._review(pr, sha)),
             "protected_path": "protected-path" in summary["labels"],
         }
+
+    @staticmethod
+    def _injection(sha: str | None, decisions: list[dict[str, Any]], review: dict[str, Any] | None) -> bool:
+        if review and ((review["result"] or {}).get("injection") or {}).get("suspected"):
+            return True  # with red or pending CI the merge rules never reach MERGE-INJECTION
+        return any("prompt-injection-suspected" in (d["labels"] or []) or
+                   d["rule_id"] in ("MERGE-INJECTION", "REVIEW-INJECTION")
+                   for d in decisions if d["head_sha"] == sha)
 
     # -- approvals -----------------------------------------------------------------------------------
 

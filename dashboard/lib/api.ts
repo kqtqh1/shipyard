@@ -25,7 +25,7 @@ export interface PRSummary {
   ci: "success" | "failure" | "pending" | "none";
   review: "approve" | "request_changes" | "comment" | null;
   triage: string[];
-  status: "Merged" | "Would merge" | "Needs approval" | "Rejected" | "Blocked" | "Allowed" | "Waiting";
+  status: "Merged" | "Would merge" | "Needs approval" | "Rejected" | "Blocked" | "Allowed" | "Waiting" | "Closed";
   rule_id: string | null;
   reasons: string[];
   labels: string[];

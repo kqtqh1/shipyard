@@ -426,7 +426,9 @@ def cmd_serve(args: argparse.Namespace, settings: Settings, reader: GitHubReader
     print(f"Shipyard webhook server, {mode} mode: POST http://{args.host}:{args.port}/webhooks/github")
     print(f"Dashboard API: http://{args.host}:{args.port}/api ({len(auth.users)} user(s) configured)"
           + ("" if auth.users else "; add one with `shipyard hash-password NAME`"))
-    uvicorn.run(app, host=args.host, port=args.port, log_config=None, workers=1)
+    # proxy_headers off: the dashboard proxy passes on whatever X-Forwarded-For the browser sent, so it
+    # must not decide who the client is.
+    uvicorn.run(app, host=args.host, port=args.port, log_config=None, workers=1, proxy_headers=False)
     return 0
 
 

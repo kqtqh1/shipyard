@@ -13,7 +13,7 @@ from typing import Any
 from shipyard.events.models import NormalizedEvent, PullRequestEvent, WorkflowRunEvent
 from shipyard.events.recorder import load_recording
 
-PR_ACTIONS = {"opened", "synchronize", "reopened", "ready_for_review"}
+PR_ACTIONS = {"opened", "synchronize", "reopened", "ready_for_review", "closed"}  # closed: recorded only
 RUN_ACTIONS = {"completed"}
 
 
@@ -55,12 +55,14 @@ def _normalize_pull_request(
 ) -> NormalizedEvent | Ignored:
     if ignored := _common_ignore(event.repository.full_name, target_repo):
         return ignored
-    if bot_login and event.sender.login.lower() == bot_login.lower():
+    # A close is taken even from the bot (its own merge): it only records state and can't loop.
+    closed = event.action == "closed"
+    if not closed and bot_login and event.sender.login.lower() == bot_login.lower():
         return Ignored("event caused by Shipyard itself")
     if event.action not in PR_ACTIONS:
         return Ignored(f"pull_request action {event.action!r} is not handled")
     pr = event.pull_request
-    if pr.draft:
+    if pr.draft and not closed:
         return Ignored("draft pull request")
     head_sha = pr.head.sha or event.after
     if not head_sha:

@@ -50,6 +50,7 @@ class World:
     policy_text: str = (KIT / "templates" / "policy.yaml").read_text()
     comments: list[dict] = field(default_factory=list)  # issue comments on PR 9
     merged: bool = False
+    state: str = "open"
     writes: list[httpx.Request] = field(default_factory=list)  # live write requests that reached "GitHub"
     write_hook: object = None  # optional fn(request) -> Response | None, to fail or delay a write
     remember_writes: bool = False  # posted comments and reviews show up in later reads, as on GitHub
@@ -66,7 +67,7 @@ class World:
         gh.get(repo_path("/pulls/9"), headers={"Accept": "application/vnd.github.diff"}).mock(
             side_effect=lambda request: httpx.Response(200, text="diff --git a/app/fees.py b/app/fees.py\n"))
         gh.get(repo_path("/pulls/9")).mock(side_effect=lambda request: httpx.Response(
-            200, json=pull_json(9, self.head, body=self.body, merged=self.merged,
+            200, json=pull_json(9, self.head, body=self.body, merged=self.merged, state=self.state,
                                 additions=sum(f["additions"] for f in self.files),
                                 deletions=sum(f["deletions"] for f in self.files))))
         gh.get(repo_path("/issues/9/comments")).mock(side_effect=lambda request: httpx.Response(200, json=self.comments))

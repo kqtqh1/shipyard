@@ -221,6 +221,21 @@ class Store:
     def finish_event(self, delivery_id: str, outcome: dict[str, Any]) -> None:
         self.db.execute("UPDATE events SET outcome = ? WHERE delivery_id = ?", (dump(outcome), delivery_id))
 
+    def head_actions(self, repo: str, pr: int, sha: str) -> set[str]:
+        """The `pull_request` actions GitHub delivered for this head. `shipyard run` builds a synthetic
+        "opened" event, so its rows (delivery ID `cli-...`) don't count."""
+        rows = self.db.execute("SELECT DISTINCT action FROM events WHERE repo = ? AND pr = ? AND head_sha = ? "
+                               "AND kind = 'pull_request' AND delivery_id NOT LIKE 'cli-%'", (repo, pr, sha))
+        return {r["action"] for r in rows}
+
+    def retire_pull(self, repo: str, pr: int, reason: str) -> int:
+        """The PR is no longer open: nothing proposed or waiting for a human applies any more."""
+        self.db.execute("UPDATE proposals SET state = 'stale', stale_at = ? WHERE repo = ? AND pr = ? "
+                        "AND state = 'proposed'", (now(), repo, pr))
+        pending = self.db.execute("SELECT id FROM approvals WHERE repo = ? AND pr = ? AND state = 'pending'",
+                                  (repo, pr)).fetchall()
+        return sum(self.transition_approval(r["id"], "pending", "withdrawn", reason=reason) for r in pending)
+
     # -- heads and staleness ----------------------------------------------------------------------
 
     def set_head(self, repo: str, pr: int, head_sha: str) -> dict[str, int]:

@@ -196,6 +196,8 @@ def build_supervisor(deps: SupervisorDeps):
             if invalidated:
                 notes.append("new head " + pr.head_sha[:7] + ": marked stale "
                              + ", ".join(f"{n} {kind}" for kind, n in invalidated.items()))
+            if pr.state != "open" and (n := store.retire_pull(repo, pr.number, f"the PR is {'merged' if pr.merged else pr.state}")):
+                notes.append(f"the PR is no longer open: {n} pending approval(s) withdrawn")
             for run in ctx.ci_runs:
                 store.record_ci_run(repo, pr.number, run.head_sha or event.head_sha, run)
             for rerun in store.update_rerun_outcomes(repo, pr.head_sha):
@@ -205,7 +207,7 @@ def build_supervisor(deps: SupervisorDeps):
             if superseded := store.supersede_triage(repo, pr.number, pr.head_sha, latest):
                 notes.append(f"{superseded} triage result(s) of replaced CI attempts no longer apply")
         jobs: list[tuple[Any, FailedJob]] = []
-        if not duplicate and not ctx.stale and deps.triage is not None:
+        if not duplicate and not ctx.stale and event.action != "closed" and deps.triage is not None:
             for run in ctx.ci_runs:
                 if not run.jobs_fetched:
                     continue  # another workflow's run on a CI event: its own event triages it
@@ -228,7 +230,7 @@ def build_supervisor(deps: SupervisorDeps):
         return {"secrets": secrets, "duplicate": duplicate, "head_sha": pr.head_sha, "stale": ctx.stale,
                 "invalidated": invalidated, "injection": injection_scan(ctx), "triage_jobs": jobs, "triage": [],
                 "review": None, "review_reason": None, "llm_ran": False, "proposals": [], "notes": notes,
-                "policy_decisions": [], "merge_decision": None, "executions": [],
+                "policy_decisions": [], "merge_decision": None, "executions": [], "summary": "",
                 "route": ["record"], "trace": [_trace("record", started)]}
 
     def triage(state: SupervisorState) -> SupervisorState:
@@ -359,6 +361,8 @@ def build_supervisor(deps: SupervisorDeps):
     # -- routing (plain code) ---------------------------------------------------------------------
 
     def route_after_record(state: SupervisorState) -> str:
+        if state["ctx"].event.action == "closed":
+            return END  # recorded only: no agents, proposals, comment or writes
         if state["duplicate"]:
             return "policy"
         return "triage" if state["triage_jobs"] else "decide"

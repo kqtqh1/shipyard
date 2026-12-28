@@ -92,7 +92,8 @@ def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
-def _filters_match(config: Any, branch: str, files: Callable[[], list[str] | None], *, push: bool = False) -> bool:
+def _filters_match(config: Any, branch: str, files: Callable[[], list[str] | None], *, push: bool = False,
+                   actions: set[str] | frozenset[str] = frozenset(HEAD_ACTIONS)) -> bool:
     """`branch`: the base branch for `pull_request`, the pushed branch for `push`. `files`: the files
     to check `paths` against, fetched only when needed (None: unknown)."""
     if config is None:
@@ -105,7 +106,7 @@ def _filters_match(config: Any, branch: str, files: Callable[[], list[str] | Non
                 return False  # tags only: a branch push doesn't run it
         else:
             types = _as_list(config.get("types")) or list(DEFAULT_TYPES)
-            if not HEAD_ACTIONS & {str(t) for t in types}:
+            if not actions & {str(t) for t in types}:
                 return False
         if "branches" in config and not _included(branch, _as_list(config["branches"])):
             return False
@@ -130,7 +131,8 @@ def _known(files: list[str] | None) -> Callable[[], list[str] | None]:
 
 def workflow_events(workflow: Any, base_ref: str, files: Callable[[], list[str] | None] | list[str] | None,
                     head_ref: str | None = None,
-                    push_files: Callable[[], list[str] | None] | list[str] | None = None) -> set[str]:
+                    push_files: Callable[[], list[str] | None] | list[str] | None = None,
+                    actions: set[str] | frozenset[str] = frozenset(HEAD_ACTIONS)) -> set[str]:
     """The events this parsed workflow file runs on for a new head of a PR into `base_ref`.
 
     `files`: the PR's changed files; `push_files`: the head commit's (None: unknown). `head_ref`: the
@@ -147,7 +149,7 @@ def workflow_events(workflow: Any, base_ref: str, files: Callable[[], list[str] 
         return {str(e) for e in on} & candidates
     if not isinstance(on, dict):
         return set()
-    events = {e for e in PR_EVENTS if e in on and _filters_match(on[e], base_ref, files)}
+    events = {e for e in PR_EVENTS if e in on and _filters_match(on[e], base_ref, files, actions=actions)}
     if head_ref and "push" in on and _filters_match(on["push"], head_ref, push_files, push=True):
         events.add("push")
     return events
@@ -161,11 +163,16 @@ def triggers_on_pr(workflow: Any, base_ref: str, files: list[str] | None, head_r
 
 def pr_expects_ci(reader: GitHubReader, *, head_sha: str, base_ref: str, files: list[str] | None,
                   head_ref: str | None = None, ran: Mapping[int, set[str]] | None = None,
-                  head_message: str = "") -> bool:
+                  head_message: str = "", head_actions: set[str] | None = None) -> bool:
     """Whether an active workflow will still run for this PR head: it triggers on an event it has no
     run for on the head yet. `ran`: workflow ID -> events of its runs on the head. `head_message`: the
-    head commit's message. Errs towards True."""
+    head commit's message. `head_actions`: the `pull_request` actions delivered for this head, so a
+    workflow limited to `types: [opened]` isn't waited for after a push. Errs towards True."""
     ran = ran or {}
+    seen = head_actions or set()
+    # Narrow only when every action seen starts CI itself. Otherwise (nothing seen, or a draft made
+    # ready, whose pushes were ignored) any of them may still apply.
+    actions = seen if seen and seen <= HEAD_ACTIONS else HEAD_ACTIONS | seen
     skipped = {"push", "pull_request"} if any(t in head_message.lower() for t in SKIP_TOKENS) else set()
     commit_files: dict[str, list[str] | None] = {}
 
@@ -183,9 +190,10 @@ def pr_expects_ci(reader: GitHubReader, *, head_sha: str, base_ref: str, files: 
             if ANY_EVENT in done:
                 continue
             events = workflow_events(_read(reader, workflow["path"], head_sha), base_ref, files, head_ref,
-                                     head_commit_files) - {"pull_request_target"}
+                                     head_commit_files, actions) - {"pull_request_target"}
             if "pull_request_target" not in done:  # GitHub runs the base branch's copy for this event
-                events |= workflow_events(_read(reader, workflow["path"], base_ref), base_ref, files) & {
+                events |= workflow_events(_read(reader, workflow["path"], base_ref), base_ref, files,
+                                          actions=actions) & {
                     "pull_request_target"}
             if events - done:
                 return True

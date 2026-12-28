@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRepoLabel } from "@/components/session";
 import { ErrorNote, Hero, Loading, Pill, StatusPill } from "@/components/ui";
 import { KIND_LABEL, api, clock, type AuditEntry } from "@/lib/api";
@@ -17,11 +17,26 @@ export default function ActivityPage() {
   const [more, setMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
+  const [loading, setLoading] = useState(false);
+  const latest = useRef(0); // only the newest request may change the page
+
   const load = useCallback((k: string, before?: number) => {
-    api.activity(k || undefined, before).then((page) => {
-      setRows((old) => (before && old ? [...old, ...page] : page));
-      setMore(page.length >= PAGE);
-    }, setError);
+    const request = ++latest.current;
+    setError(null);
+    setLoading(true);
+    api.activity(k || undefined, before).then(
+      (page) => {
+        if (request !== latest.current) return;
+        setRows((old) => (before && old ? [...old, ...page] : page));
+        setMore(page.length >= PAGE);
+        setLoading(false);
+      },
+      (err) => {
+        if (request !== latest.current) return;
+        setError(err);
+        setLoading(false);
+      },
+    );
   }, []);
 
   useEffect(() => {
@@ -64,7 +79,9 @@ export default function ActivityPage() {
             {rows.length === 0 && <div className="empty">No events recorded.</div>}
             {more && (
               <div className="loadmore">
-                <button type="button" onClick={() => load(kind, rows[rows.length - 1]?.id)}>Load older</button>
+                <button type="button" disabled={loading} onClick={() => load(kind, rows[rows.length - 1]?.id)}>
+                  {loading ? "Loading…" : "Load older"}
+                </button>
               </div>
             )}
           </div>

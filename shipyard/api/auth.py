@@ -27,6 +27,8 @@ COOKIE = "shipyard_session"
 CSRF_HEADER = "x-shipyard-request"
 SESSION_TTL = 8 * 3600
 MAX_FAILURES = 5
+MAX_FAILURES_TOTAL = 30  # per LOCKOUT, across all names: caps guessing one password on many names
+LOOPBACK = {"127.0.0.1", "::1"}
 LOCKOUT = 60.0
 SCRYPT = {"n": 2**14, "r": 8, "p": 1}
 NAME_OK = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-@")
@@ -74,6 +76,10 @@ class Session:
     expires: float
 
 
+class LockedOut(Exception):
+    pass
+
+
 @dataclass
 class Auth:
     users: Mapping[str, str]
@@ -91,28 +97,37 @@ class Auth:
     def _now(self) -> float:
         return self.clock()  # type: ignore[operator]
 
-    def locked_out(self, *keys: str) -> bool:
+    def _reserve(self, keys: dict[str, int]) -> float:
+        """Count this attempt against every key before the password is checked, so parallel requests
+        can't all get in under the limit. Refused attempts aren't counted: the lockout would never end."""
         now = self._now()
         with self.lock:
+            for key, times in list(self.failures.items()):
+                recent = [t for t in times if now - t < LOCKOUT]
+                if recent:
+                    self.failures[key] = recent
+                else:
+                    del self.failures[key]
+            if any(len(self.failures.get(key, [])) >= limit for key, limit in keys.items()):
+                raise LockedOut
             for key in keys:
-                recent = [t for t in self.failures.get(key, []) if now - t < LOCKOUT]
-                self.failures[key] = recent
-                if len(recent) >= MAX_FAILURES:
-                    return True
-        return False
+                self.failures.setdefault(key, []).append(now)
+        return now
 
     def sign_in(self, name: str, password: str, client: str) -> str | None:
-        """A new session token, or None. Callers check `locked_out` first."""
+        """A new session token, or None for a wrong name or password. Raises LockedOut."""
+        keys = {f"user:{name[:64]}": MAX_FAILURES, "all": MAX_FAILURES_TOTAL}
+        if client not in LOOPBACK:  # behind the dashboard's proxy every user is loopback: no shared lockout
+            keys[f"client:{client}"] = MAX_FAILURES
+        attempt = self._reserve(keys)
         stored = self.users.get(name) if valid_name(name) else None
-        ok = verify_password(password, stored or _DUMMY) and stored is not None
-        if not ok:
-            with self.lock:
-                for key in (f"user:{name[:64]}", f"client:{client}"):
-                    self.failures.setdefault(key, []).append(self._now())
+        if not (verify_password(password, stored or _DUMMY) and stored is not None):
             return None
         token = secrets.token_urlsafe(32)
         with self.lock:
-            self.failures.pop(f"user:{name}", None)
+            for key in keys:  # it was not a failure after all
+                if attempt in self.failures.get(key, []):
+                    self.failures[key].remove(attempt)
             self.sessions[_digest(token)] = Session(user=name, expires=self._now() + SESSION_TTL)
         return token
 

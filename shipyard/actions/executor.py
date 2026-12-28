@@ -210,6 +210,7 @@ class Executor:
                                              files=[f.filename for f in pr.files] if complete else None,
                                              head_ref=pr.head_ref if own_branch else None,
                                              ran=snap.ran_workflows,
+                                             head_actions=self.store.head_actions(self.repo, pr.number, pr.head_sha),
                                              head_message=pr.commits[-1].message if pr.commits else "")
         return snap.ci_expected
 

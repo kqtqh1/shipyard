@@ -24,7 +24,7 @@ function resolvedLine(a: Approval, dry: boolean): string {
   if (a.state === "rejected") return `Rejected ${who}: ${a.decision_reason ?? ""} · ${when}`;
   if (a.state === "refused") return `Approval refused on recheck: ${a.decision_reason ?? ""} · ${when}`;
   if (a.state === "stale") return `New commit pushed; approval no longer valid · ${when}`;
-  if (a.state === "withdrawn") return `Withdrawn after a new decision · ${when}`;
+  if (a.state === "withdrawn") return `Withdrawn: ${a.decision_reason || "a new decision replaced it"} · ${when}`;
   return `${STATE_LABEL[a.state]} ${who} · ${when}`;
 }
 
