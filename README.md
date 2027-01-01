@@ -81,10 +81,16 @@ the nine security requirements are in [docs/coverage_results.md](docs/coverage_r
 On the nine review PRs, `claude-haiku-5-5` and `claude-sonnet-5-5` gave the same verdicts. Haiku cost $0.006 in total
 and Sonnet $0.124, so Shipyard uses Haiku. [Full comparison](docs/coverage_results.md#comparing-two-review-models).
 
+With tracing on, every event becomes one LangSmith trace. This one is O1 (PR #12): the event, the review agent and its
+model call, with the time, the tokens and the `critical` SQL injection finding.
+
+![LangSmith trace of PR #12](docs/screenshots/langsmith-trace.png)
+
 ### Lint fixes as suggestions
 
 On [PR #6](https://github.com/kqtqh1/groundwork/pull/6), Shipyard posted Ruff's safe fix for `F401` as a GitHub
-suggestion and left `E711` to a human. It never pushes to the author's branch.
+suggestion and left `E711` to a human. It never pushes to the author's branch. This is why PR #6 has two reviews on one
+commit: the code review with the verdict, and a separate one that only carries the suggestion.
 [Results](docs/coverage_results.md#lint-fixes-as-suggestions).
 
 ### Issues found in live testing
