@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from shipyard.agents.common import salvage_leaked_parameters
 from shipyard.agents.ci_triage.actions import category_enabled, min_confidence, propose_actions
+from shipyard.agents.ci_triage.lint_fix import propose_lint_fix
 from shipyard.agents.ci_triage.log_reducer import ReducedLog, clean_lines, reduce_log
 from shipyard.agents.ci_triage.prompts import (
     SYSTEM_PROMPT,
@@ -218,6 +219,10 @@ def build_triage_graph(deps: TriageDeps):
                                            error=result.evidence[0] if result.evidence else result.root_cause)
         result.proposed_actions, action_notes = propose_actions(result, state.get("policy"), state.get("labels"))
         result.notes = notes + action_notes
+        if result.acted and result.category == "lint" and reduced is not None:
+            lint_fix, fix_notes = propose_lint_fix(deps.reader, pr, state.get("policy"), reduced.signals.lint_violations)
+            result.proposed_actions += [lint_fix] if lint_fix else []
+            result.notes += fix_notes
         # Mask the whole result (comment bodies, evidence, trace errors) as the last step.
         masked = TriageResult.model_validate(mask_strings(result.model_dump(mode="json"), known_secrets()))
         return {"result": masked}

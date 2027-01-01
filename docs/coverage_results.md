@@ -104,6 +104,20 @@ is tokens times LiteLLM's list prices, not a bill. To repeat one run:
 SHIPYARD_MODEL_PR_REVIEW=anthropic/claude-sonnet-5-5 shipyard run --pr 12 --dry-run --fresh --no-triage
 ```
 
+## Lint fixes as suggestions
+
+Bonus 4, run live on [PR #6](https://github.com/kqtqh1/groundwork/pull/6) on 1 January 2027.
+
+| Check | Result |
+|---|---|
+| `F401`, unused `import os` | One suggestion that deletes line 8 of `groundwork/metrics.py` |
+| `E711`, `!= None` | Listed as still to fix by hand, because Ruff calls its fix unsafe |
+| Author's branch | Not touched: still one commit, head `cf8e762` |
+| Earlier review | Still `APPROVED`. The suggestion is a separate `COMMENT` review |
+| Duplicates | None: one triage comment, and the summary comment was edited in place |
+
+The suggestion was left uncommitted. [How it works](internals.md#lint-fixes-as-suggestions).
+
 ## Security requirements
 
 | # | Requirement | Evidence |

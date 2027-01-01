@@ -571,6 +571,20 @@ prompt, completion and total tokens, latency, the tools it called, and any error
 `tool_calls_used` and `log_stats`. The results are plain Pydantic models, ready for the audit log and
 for Assignment 4's evaluation harness.
 
+### Lint fixes as suggestions
+
+When triage acts on a `lint` failure, `lint_fix.py` offers the fix as GitHub suggestions. The author accepts one with
+**Commit suggestion**. Shipyard never pushes to the branch, and it needs no permission beyond the one for reviews.
+
+- **No model.** Rule codes and files come from the CI log, and the fix comes from Ruff, run on the file's text. The
+  code is parsed, never executed, and the PR's own Ruff configuration is not loaded.
+- **Only safe fixes:** fixes Ruff marks as safe, for pyflakes and pycodestyle rules, in `.py` files of the PR outside
+  `protected_paths` and `skip_paths`. Each suggestion must fit in one hunk of the diff and add no new violation when
+  applied alone. A line that contains a secret is never suggested.
+- **The rest is listed** as still to fix by hand, e.g. `E711`, whose fix Ruff calls unsafe.
+- **A separate `COMMENT` review** with its own marker and idempotency key. It carries no verdict, so it does not
+  replace the PR's review, and another CI attempt does not post it again.
+
 ## PR Review agent
 
 ```
@@ -666,7 +680,7 @@ pull_request.opened        # event, delivery, PR, mode; route, CI state, merge r
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 651 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 679 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -683,6 +697,7 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode gathers context without writing; drafts reached through CI; CI events list every run on the SHA but fetch jobs only for their own |
 | `test_cli.py` | `run --pr 3 --dry-run` summary with triage, review, proposals and summary comment; dry-run is the default; `--json` with trace; `--no-triage`, `--no-review`, `--fresh`; a second run reuses stored results; LLM failure not fatal; triage handoff reaches the review; secrets masked in summary, `--json` and model input; exit codes for missing configuration (2) and GitHub errors (1) |
 | `test_supervisor.py` | Through `handle_event()` with a temp SQLite file. Regressions: other workflows and older attempts are not triaged; older review revisions, older summaries and replaced CI attempts are superseded; a non-mapping `merge:` policy doesn't crash; triage is kept per PR when two PRs share a head; old state files are refused and v3 and v4 files are migrated in place; proposals survive a GitHub error after the review; a merge proposal is withdrawn on a failed re-run and comes back; edits and new revisions invalidate approvals; a late event leaves the summary unchanged; handoffs after a fresh revision; a failed triage is retried once. Both event orders (review then green CI, green CI then review) give exactly one merge proposal and no model call on green CI. A merge is proposed whatever the verdict, and never on failed CI. `pull_request.synchronize.json` makes the old review, merge proposal and pending approval stale, in both orders of the new commit's CI and review. Late CI and late events for the old commit change nothing. A push during the review discards its proposals. The handoff after the review triggers one review revision. A handoff already covered triggers none. CI failing before the review hands off into the first review. Redelivered events make no model calls or rows. A failed review is retried, a stored one reused unless `--fresh`. An App review on GitHub suppresses only `submit_review`. CI status across workflows and attempts. The summary comment, neutralized text and live injection scan. A missing policy blocks the merge proposal. No secret in the database file. Tokens and latency per agent run |
+| `test_lint_fix.py` | With the real Ruff: the unused import of PR #6 suggested, `E711` left to a human; CI line numbers not trusted; multi-line and replaced lines; backticks; the policy's comment cap. Nothing suggested outside the diff, for unsafe or configuration-dependent rules, protected or skipped paths, secrets, syntax errors or a failing Ruff. Both reviews posted once in either order; repeats, a new state file and a timeout don't post twice; only the review endpoint is used |
 | `test_tracing.py` | The bytes the LangSmith client would send: off by default; one trace per event with agent and model spans; tokens and cost on model spans only; ignored events; failed calls and exceptions; a broken SDK changes no result; no PR text by default; secrets masked when content is on; LangGraph never traces itself, with a control that shows the leak; an unresponsive endpoint doesn't hang the exit, and a short run still delivers its trace |
 | `test_diff_mapper.py` | Real groundwork PR patches: every commentable line matches the file at the head SHA; no-count hunks, no-newline markers, `++`/`--` content, CRLF, form feeds, renames, removed files, wrong counts |
 | `test_globs.py` | `skip_paths` semantics: `**`, `*`, basename patterns |

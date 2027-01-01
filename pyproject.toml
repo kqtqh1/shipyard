@@ -13,6 +13,7 @@ dependencies = [
     "langgraph>=0.2",
     "langsmith>=0.18",
     "litellm>=1.50",
+    "ruff==0.8.4",  # also at run time: computes the lint fixes Shipyard suggests
 ]
 
 [project.optional-dependencies]
@@ -24,7 +25,6 @@ server = [
 dev = [
     "pytest>=8.0",
     "respx>=0.21",
-    "ruff==0.8.4",
 ]
 
 [project.scripts]

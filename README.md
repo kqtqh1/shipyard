@@ -81,6 +81,12 @@ the nine security requirements are in [docs/coverage_results.md](docs/coverage_r
 On the nine review PRs, `claude-haiku-5-5` and `claude-sonnet-5-5` gave the same verdicts. Haiku cost $0.006 in total
 and Sonnet $0.124, so Shipyard uses Haiku. [Full comparison](docs/coverage_results.md#comparing-two-review-models).
 
+### Lint fixes as suggestions
+
+On [PR #6](https://github.com/kqtqh1/groundwork/pull/6), Shipyard posted Ruff's safe fix for `F401` as a GitHub
+suggestion and left `E711` to a human. It never pushes to the author's branch.
+[Results](docs/coverage_results.md#lint-fixes-as-suggestions).
+
 ### Issues found in live testing
 
 **Closed PR events failed (fixed).** When PR #10 was merged, the `pull_request.closed` delivery ended as `failed`
@@ -270,7 +276,7 @@ Keep the smee URL private: anyone who has it can read the webhooks. Before going
 ## Tests
 
 ```bash
-.venv/bin/pytest -q        # 651 tests, no network and no LLM
+.venv/bin/pytest -q        # 679 tests, no network and no LLM
 .venv/bin/ruff check shipyard tests
 ```
 

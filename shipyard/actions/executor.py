@@ -16,6 +16,9 @@ Human approval (`approve`): the approval must be pending; the PR head and CI are
 must equal what was queued; the policy is re-read from `main` and `decide()` must still say
 NEEDS_APPROVAL (or ALLOW). Only then is the merge sent, with the reviewed SHA.
 
+Lint suggestions (`kind: lint_fix`, from CI triage) are a second, separate `COMMENT` review with its own key and
+marker. They carry no verdict, so they neither wait for CI nor count as the commit's review.
+
 One review per commit, with its final verdict: `submit_review` waits while CI on the head is still
 pending (or has not started). A failure can still hand a `code_bug` to the reviewer, whose new
 revision replaces the proposal; the stored proposal is posted by the event that sees CI finish. A head
@@ -33,6 +36,7 @@ happen, so a dry run shows what a live run would do.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -50,6 +54,7 @@ from shipyard.graph.summary import SUMMARY_MARKER
 from shipyard.handler import (
     FAILED_CONCLUSIONS,
     LABELS_PATH,
+    LINT_FIX_MARKER,
     POLICY_PATH,
     REVIEW_MARKER,
     PRSnapshot,
@@ -112,6 +117,11 @@ def ran_events(raw_runs: list[dict[str, Any]], head_sha: str) -> dict[int, set[s
         if r.get("head_sha", head_sha) == head_sha and r.get("workflow_id") is not None:
             ran.setdefault(r["workflow_id"], set()).add(r.get("event") or "*")
     return ran
+
+
+def is_lint_fix(payload: dict[str, Any]) -> bool:
+    """Read from the field code sets, never from the review text, which can quote the PR."""
+    return payload.get("kind") == "lint_fix"
 
 
 class Executor:
@@ -192,7 +202,7 @@ class Executor:
         decision = self._decide(snap, request, p["key"], delivery_id)
         if not decision.allowed:  # only merges can need approval; anything else not allowed is blocked
             return self._record(p["key"], request.action, decision, "blocked", "; ".join(decision.reasons))
-        if request.action == "submit_review" and self._ci_unfinished(snap):
+        if request.action == "submit_review" and not is_lint_fix(p["payload"]) and self._ci_unfinished(snap):
             return self._record(p["key"], request.action, decision, "deferred",
                                 f"CI on {snap.facts.head_sha[:7]} is {snap.facts.ci_state}: the review is posted once "
                                 "CI finishes, so it carries the final verdict")
@@ -319,6 +329,9 @@ class Executor:
         """What makes two writes "the same", independent of which event or revision proposed them."""
         base = f"{self.repo}#{facts.pr}@{request.sha}"
         match request.action:
+            case "submit_review" if is_lint_fix(payload):
+                digest = hashlib.sha256(json.dumps(payload["review"]["comments"], sort_keys=True).encode()).hexdigest()
+                return f"{base}:lint_fix:{digest[:16]}"  # the same suggestions once per commit, whatever the CI attempt
             case "submit_review":
                 return f"{base}:submit_review"  # one review per commit, whatever the revision
             case "merge":
@@ -419,6 +432,8 @@ class Executor:
                 return self.writer.update_summary_comment(pr, body, existing["id"] if existing else None)
             case "submit_review":
                 review = filter_payload(payload["review"], secrets)
+                if is_lint_fix(payload) and review != payload["review"]:
+                    raise UnsafeOutput("masking would change a suggested fix, so it is not posted")
                 return self.writer.submit_review(pr, review["commit_id"], review["event"], review["body"],
                                                  review["comments"])
             case "rerun_failed_jobs":
@@ -450,7 +465,7 @@ class Executor:
             case "merge":
                 return bool(self.reader.get_pull(pr).get("merged"))
             case "submit_review":
-                marker = REVIEW_MARKER.format(sha=request.sha)
+                marker = (LINT_FIX_MARKER if is_lint_fix(payload) else REVIEW_MARKER).format(sha=request.sha)
                 return any((r.get("user") or {}).get("login") == bot and r.get("commit_id") == request.sha
                            and marker in (r.get("body") or "") for r in self.reader.list_pull_reviews(pr))
             case "post_comment":

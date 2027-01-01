@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -39,7 +39,7 @@ class TriageOutput(BaseModel):
         return list(value)[:MAX_EVIDENCE] if isinstance(value, (list, tuple)) else value
 
 
-ActionId = Literal["add_labels", "post_comment", "rerun_failed_jobs"]
+ActionId = Literal["add_labels", "post_comment", "rerun_failed_jobs", "submit_review"]
 
 
 class ProposedAction(BaseModel):
@@ -49,6 +49,8 @@ class ProposedAction(BaseModel):
     labels: list[str] = []
     body: str | None = None
     run_id: int | None = None
+    kind: Literal["lint_fix"] | None = None  # submit_review only: lint suggestions, never the PR's review
+    review: dict[str, Any] | None = None  # the payload of that review
     reason: str
 
 

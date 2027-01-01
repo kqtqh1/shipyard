@@ -42,7 +42,7 @@ from shipyard.github.reader import GitHubReader
 from shipyard.graph.ci import CIStatus, ci_status
 from shipyard.graph.store import Store
 from shipyard.graph.summary import SUMMARY_MARKER, render_summary
-from shipyard.handler import REVIEW_MARKER, EventContext, FailedJob
+from shipyard.handler import LINT_FIX_MARKER, REVIEW_MARKER, EventContext, FailedJob
 from shipyard.policy.engine import ActionRequest
 from shipyard.policy.engine import decide as policy_decide
 from shipyard.policy.facts import build_facts
@@ -433,11 +433,14 @@ def build_supervisor(deps: SupervisorDeps):
             for i, action in enumerate(t["proposed_actions"]):
                 key = _key(repo, pr.number, sha, "triage", f"{t['run_id']}.{t['run_attempt']}.{t['job_id']}",
                            action["action"], i)
+                if action.get("kind") == "lint_fix" and not store.has_proposal(key) \
+                        and already_reviewed_on_github(pr.number, sha, LINT_FIX_MARKER):
+                    continue  # posted before this state file existed
                 status = store.add_proposal(key, repo, pr.number, sha, "ci_triage", action["action"], action,
                                             state["secrets"])
                 out.append(Proposal(key=key, head_sha=sha, source="ci_triage", action=action["action"],
                                     labels=action["labels"], body=action.get("body"), run_id=action.get("run_id"),
-                                    reason=action["reason"], new=status != "unchanged"))
+                                    review=action.get("review"), reason=action["reason"], new=status != "unchanged"))
         return out
 
     def review_proposals(state: SupervisorState, notes: list[str]) -> list[Proposal]:
@@ -462,13 +465,13 @@ def build_supervisor(deps: SupervisorDeps):
                                 new=status != "unchanged"))
         return out
 
-    def already_reviewed_on_github(pr_number: int, sha: str) -> bool:
+    def already_reviewed_on_github(pr_number: int, sha: str, marker: str = REVIEW_MARKER) -> bool:
         """Only this App's own review counts: a marker in someone else's review must not suppress ours."""
         bot = settings.bot_login
         if not bot:
             log.warning("GITHUB_APP_SLUG is not set: cannot tell whether this App already reviewed %s", sha[:7])
             return False
-        marker = REVIEW_MARKER.format(sha=sha)
+        marker = marker.format(sha=sha)
         return any((r.get("user") or {}).get("login") == bot and r.get("commit_id") == sha
                    and marker in (r.get("body") or "") for r in deps.reader.list_pull_reviews(pr_number))
 

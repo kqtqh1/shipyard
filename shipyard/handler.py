@@ -27,6 +27,7 @@ POLICY_PATH = ".shipyard/policy.yaml"
 LABELS_PATH = ".shipyard/labels.yml"
 FAILED_CONCLUSIONS = {"failure", "timed_out", "startup_failure"}
 REVIEW_MARKER = "<!-- shipyard:review sha={sha} -->"  # in every review body; one review per head SHA
+LINT_FIX_MARKER = "<!-- shipyard:lint-fix sha={sha} -->"  # in the lint suggestions review, which is not the PR's review
 
 
 class ChangedFile(BaseModel):
