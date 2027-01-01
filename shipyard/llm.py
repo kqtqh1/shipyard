@@ -16,6 +16,7 @@ from typing import Any, Callable
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from shipyard import tracing
 from shipyard.config import ConfigError
 
 log = logging.getLogger(__name__)
@@ -151,6 +152,13 @@ def call_llm(
         kwargs["tools"] = tools
         if tool_choice is not None:
             kwargs["tool_choice"] = tool_choice
+    with tracing.llm_span(role, model, messages, tools) as span:
+        reply, record = _send(completion, role, model, kwargs)
+        tracing.record_llm(span, reply, record)
+    return reply, record
+
+
+def _send(completion: Completion, role: str, model: str, kwargs: dict[str, Any]) -> tuple[LLMReply, LLMCall]:
     started = time.perf_counter()
     response = completion(**kwargs)
     latency_ms = int((time.perf_counter() - started) * 1000)

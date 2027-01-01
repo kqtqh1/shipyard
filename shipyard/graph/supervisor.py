@@ -35,6 +35,7 @@ from typing import Any, Callable, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
+from shipyard import tracing
 from shipyard.agents.pr_review.diff_mapper import map_file
 from shipyard.config import Settings
 from shipyard.github.reader import GitHubReader
@@ -184,6 +185,7 @@ def build_supervisor(deps: SupervisorDeps):
         ctx = state["ctx"]
         pr, event = ctx.pr, ctx.event
         secrets = secret_values_in([pr.diff, pr.body, *(f.patch for f in pr.files), *(c.message for c in pr.commits)])
+        tracing.add_secrets(secrets)
         duplicate = store.event_seen(state["delivery_id"]) and not deps.fresh
         notes: list[str] = []
         invalidated: dict[str, int] = {}
@@ -238,7 +240,10 @@ def build_supervisor(deps: SupervisorDeps):
         ctx = state["ctx"]
         results, calls = [], []
         for run, job in state["triage_jobs"]:
-            result = deps.triage(job, run, ctx.pr, ctx.policy, ctx.labels)
+            with tracing.span("ci_triage", inputs={"run_id": run.id, "attempt": run.run_attempt, "job_id": job.id}) as span:
+                result = deps.triage(job, run, ctx.pr, ctx.policy, ctx.labels)
+                span.metadata = {"model": result.model}
+                span.outputs = {"category": result.category, "confidence": result.confidence, "acted": result.acted}
             store.save_triage(repo, ctx.pr.number, state["head_sha"], result, state["secrets"])
             store.record_agent_runs(state["delivery_id"], repo, ctx.pr.number, state["head_sha"], result.trace,
                                     output=result.model_dump(mode="json", exclude={"trace"}), secrets=state["secrets"])
@@ -257,7 +262,11 @@ def build_supervisor(deps: SupervisorDeps):
         ctx = state["ctx"]
         sha = state["head_sha"]
         handoffs = current_handoffs(state)
-        result = deps.review(ctx.pr, ctx.policy, ctx.labels, handoffs)
+        with tracing.span("pr_review", inputs={"pr": ctx.pr.number, "head_sha": sha, "handoffs": len(handoffs)}) as span:
+            result = deps.review(ctx.pr, ctx.policy, ctx.labels, handoffs)
+            span.metadata = {"model": result.model}
+            span.outputs = {"verdict": result.verdict, "complete": result.complete,
+                            "findings": [f"{f.severity}/{f.category}" for f in result.findings]}
         store.record_agent_runs(state["delivery_id"], repo, ctx.pr.number, sha, result.trace,
                                 output=result.model_dump(mode="json", exclude={"trace"}), secrets=state["secrets"])
         revision = store.save_review(repo, ctx.pr.number, sha, result, handoffs, state["secrets"])

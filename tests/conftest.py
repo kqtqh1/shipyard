@@ -7,6 +7,10 @@ import os
 # LiteLLM may download its model price map at import; tests must stay offline.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
+# Set, not deleted: the CLI loads `.env` without overriding, so a developer's keys can't turn tracing on here.
+os.environ.update(SHIPYARD_TRACING="false", LANGSMITH_TRACING="false", LANGSMITH_TRACING_V2="false",
+                  LANGCHAIN_TRACING_V2="false", LANGSMITH_API_KEY="", LANGCHAIN_API_KEY="")
+
 import json
 from pathlib import Path
 

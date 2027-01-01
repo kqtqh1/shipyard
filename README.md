@@ -216,6 +216,7 @@ cp .env.example .env                 # then fill it in
 | `GITHUB_WEBHOOK_SECRET` | `serve` | Checks the signature of every webhook |
 | `GITHUB_APP_SLUG` | `--live` | Lets Shipyard recognize its own events and comments |
 | `SHIPYARD_DASHBOARD_USERS` | the dashboard | Sign-in users, made with `shipyard hash-password NAME` |
+| `SHIPYARD_TRACING`, `LANGSMITH_API_KEY` | tracing (optional) | `true` and a key send one trace per event to LangSmith. [What is sent](docs/internals.md#tracing) |
 | `SHIPYARD_API_URL` | the dashboard | Where the dashboard finds the API. Set it in the shell or `dashboard/.env.local` |
 
 ## GitHub App
@@ -264,7 +265,7 @@ Keep the smee URL private: anyone who has it can read the webhooks. Before going
 ## Tests
 
 ```bash
-.venv/bin/pytest -q        # 633 tests, no network and no LLM
+.venv/bin/pytest -q        # 651 tests, no network and no LLM
 .venv/bin/ruff check shipyard tests
 ```
 

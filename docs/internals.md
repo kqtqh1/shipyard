@@ -23,6 +23,7 @@ shipyard/                    # this repo
 │   ├── cli.py               # run, serve, replay, replay-dir, approvals, approve, reject, hash-password, check-app, check-fixtures
 │   ├── config.py            # settings from env, secret-masking log filter
 │   ├── handler.py           # handle_event(): the one entry point for CLI, replay and webhooks
+│   ├── tracing.py           # optional LangSmith traces: what is sent, masking, cost
 │   ├── runtime.py           # per-mode wiring shared by CLI, server and replay: state files, lock, builders
 │   ├── api/
 │   │   ├── app.py           # FastAPI: POST /webhooks/github (verify, dedupe, record, queue, 202)
@@ -104,6 +105,10 @@ shipyard/                    # this repo
 | `SHIPYARD_DB_PATH` | no | SQLite state for dry runs. Default `data/shipyard.db` (git-ignored) |
 | `SHIPYARD_LIVE_DB_PATH` | no | SQLite state for `--live`. Default `data/shipyard-live.db`. Never the same file as the dry-run one: it holds the live idempotency keys and approvals, so don't delete it |
 | `ANTHROPIC_API_KEY`, or `GROQ_API_KEY` when a role uses a `groq/...` model | for the agents | The key LiteLLM needs for the roles in `config/models.yaml`. Without it, triage returns `unknown`, the review is incomplete, and the run continues |
+| `SHIPYARD_TRACING` | no | `true` sends traces to LangSmith (see [Tracing](#tracing)). Default off |
+| `SHIPYARD_TRACE_CONTENT` | no | `true` also sends prompts and answers, masked. Default off |
+| `LANGSMITH_API_KEY` | for tracing | Without it nothing is traced, and the run continues |
+| `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | no | Project name (default `shipyard`) and the API of another region |
 | `SHIPYARD_LIVE_PR` | live tests only | An open PR number in the target repo |
 | `SHIPYARD_DASHBOARD_USERS` | for the dashboard | `name:hash,name:hash`, from `shipyard hash-password NAME`. Without it the dashboard refuses every sign-in |
 | `SHIPYARD_DASHBOARD_SECURE_COOKIE` | no | `1` adds `Secure` to the session cookie. Set it whenever the dashboard is served over HTTPS |
@@ -638,10 +643,30 @@ PR head ─► plan ─────────────────► llm �
 - `read_file` output is masked by pattern. A file that mentions both PEM markers in code has the text
   between them masked, so the model sees less of it.
 
+## Tracing
+
+With `SHIPYARD_TRACING=true` and `LANGSMITH_API_KEY` set, every event becomes one LangSmith trace, including ignored
+ones, from the CLI, a replay or a webhook:
+
+```
+pull_request.opened        # event, delivery, PR, mode; route, CI state, merge rule, executed actions
+├── ci_triage              # category and confidence
+│   └── llm ci_triage      # model, tokens, cost, latency
+└── pr_review              # verdict, and severity/category of each finding
+    └── llm pr_review
+```
+
+- **What is sent.** By default only the fields above: no titles, diffs, logs, prompts or comments.
+  `SHIPYARD_TRACE_CONTENT=true` adds prompts and answers, masked with the known secrets and those found in the PR.
+- **LangGraph's own tracing stays off**, even with `LANGSMITH_TRACING=true`, because it uploads the raw graph state.
+- **Cost** comes from LiteLLM's price table. A model it doesn't know has no cost.
+- **Failures are logged, never raised.** At exit, Shipyard waits at most 5 seconds for unsent traces.
+- Writes that the worker retries after an event are not in its trace. They are in the audit trail.
+
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 633 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 651 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -658,6 +683,7 @@ test. The tests generate a fresh RSA key and never read `.env`. They use the kit
 | `test_handler.py` | Failed job and first failed step from the kit log; only GET requests apart from the token mint; PR found by SHA; no open PR; stale head; missing policy; ignored events make no calls; live mode gathers context without writing; drafts reached through CI; CI events list every run on the SHA but fetch jobs only for their own |
 | `test_cli.py` | `run --pr 3 --dry-run` summary with triage, review, proposals and summary comment; dry-run is the default; `--json` with trace; `--no-triage`, `--no-review`, `--fresh`; a second run reuses stored results; LLM failure not fatal; triage handoff reaches the review; secrets masked in summary, `--json` and model input; exit codes for missing configuration (2) and GitHub errors (1) |
 | `test_supervisor.py` | Through `handle_event()` with a temp SQLite file. Regressions: other workflows and older attempts are not triaged; older review revisions, older summaries and replaced CI attempts are superseded; a non-mapping `merge:` policy doesn't crash; triage is kept per PR when two PRs share a head; old state files are refused and v3 and v4 files are migrated in place; proposals survive a GitHub error after the review; a merge proposal is withdrawn on a failed re-run and comes back; edits and new revisions invalidate approvals; a late event leaves the summary unchanged; handoffs after a fresh revision; a failed triage is retried once. Both event orders (review then green CI, green CI then review) give exactly one merge proposal and no model call on green CI. A merge is proposed whatever the verdict, and never on failed CI. `pull_request.synchronize.json` makes the old review, merge proposal and pending approval stale, in both orders of the new commit's CI and review. Late CI and late events for the old commit change nothing. A push during the review discards its proposals. The handoff after the review triggers one review revision. A handoff already covered triggers none. CI failing before the review hands off into the first review. Redelivered events make no model calls or rows. A failed review is retried, a stored one reused unless `--fresh`. An App review on GitHub suppresses only `submit_review`. CI status across workflows and attempts. The summary comment, neutralized text and live injection scan. A missing policy blocks the merge proposal. No secret in the database file. Tokens and latency per agent run |
+| `test_tracing.py` | The bytes the LangSmith client would send: off by default; one trace per event with agent and model spans; tokens and cost on model spans only; ignored events; failed calls and exceptions; a broken SDK changes no result; no PR text by default; secrets masked when content is on; LangGraph never traces itself, with a control that shows the leak; an unresponsive endpoint doesn't hang the exit, and a short run still delivers its trace |
 | `test_diff_mapper.py` | Real groundwork PR patches: every commentable line matches the file at the head SHA; no-count hunks, no-newline markers, `++`/`--` content, CRLF, form feeds, renames, removed files, wrong counts |
 | `test_globs.py` | `skip_paths` semantics: `**`, `*`, basename patterns |
 | `test_secret_scan.py` | Provider keys and bearer tokens on the right line; quoted assignments found but code not; PEM blocks as one finding, fully masked, never carried past non-key lines or across hunks; identifiers like `get_prod_configuration` not keys; removed and context lines masked but not reported |

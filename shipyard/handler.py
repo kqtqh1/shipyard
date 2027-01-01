@@ -14,6 +14,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel
 
+from shipyard import tracing
 from shipyard.config import Settings
 from shipyard.events.models import NormalizedEvent
 from shipyard.events.normalize import Ignored, normalize
@@ -117,6 +118,27 @@ def handle_event(
     reader: GitHubReader,
     dry_run: bool = True,
     supervisor: Callable[[EventContext], Any] | None = None,
+) -> HandleResult:
+    action = payload.get("action")
+    with tracing.event_trace(f"{event_name}.{action}" if action else event_name, {
+        "event": event_name, "action": action, "delivery_id": delivery_id, "repo": settings.target_repo,
+        "mode": "dry_run" if dry_run else "live",
+    }) as span:
+        result = _handle_event(event_name, payload, delivery_id, settings=settings, reader=reader, dry_run=dry_run,
+                               supervisor=supervisor)
+        tracing.record_event(span, result)
+        return result
+
+
+def _handle_event(
+    event_name: str,
+    payload: dict[str, Any],
+    delivery_id: str,
+    *,
+    settings: Settings,
+    reader: GitHubReader,
+    dry_run: bool,
+    supervisor: Callable[[EventContext], Any] | None,
 ) -> HandleResult:
     normalized = normalize(
         event_name, payload, delivery_id, target_repo=settings.target_repo, bot_login=settings.bot_login

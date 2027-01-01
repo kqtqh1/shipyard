@@ -35,6 +35,7 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
+from shipyard import tracing
 from shipyard.actions import Executor, build_executor
 from shipyard.config import ConfigError, SecretMaskingFilter, Settings, load_settings, setup_logging
 from shipyard.events.recorder import EventRecorder, Recording, load_recording, recordings_in, scan_recordings
@@ -435,6 +436,13 @@ def cmd_serve(args: argparse.Namespace, settings: Settings, reader: GitHubReader
 def main(
     argv: list[str] | None = None, *, reader: GitHubReader | None = None, completion: Completion | None = None
 ) -> int:
+    try:
+        return _main(argv, reader, completion)
+    finally:
+        tracing.flush()  # after the state lock is released; waits a few seconds at most
+
+
+def _main(argv: list[str] | None, reader: GitHubReader | None, completion: Completion | None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "check-fixtures":  # needs no GitHub App configuration
         return cmd_check_fixtures(args)
@@ -447,6 +455,7 @@ def main(
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
     setup_logging(settings.log_level)
+    tracing.configure()
     mode: Mode = "live" if getattr(args, "live", False) else "dry_run"
     try:
         if mode == "live":
