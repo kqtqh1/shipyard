@@ -516,7 +516,7 @@ def build_supervisor(deps: SupervisorDeps):
     graph.add_node("summarize", summarize)
     graph.add_node("execute", execute)
     graph.add_edge(START, "record")
-    graph.add_conditional_edges("record", route_after_record, ["triage", "decide", "policy"])
+    graph.add_conditional_edges("record", route_after_record, ["triage", "decide", "policy", END])
     graph.add_edge("triage", "decide")
     graph.add_conditional_edges("decide", route_after_decide, ["review", "gate"])
     graph.add_edge("review", "gate")

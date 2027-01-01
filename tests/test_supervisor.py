@@ -254,6 +254,21 @@ def test_failed_ci_never_proposes_a_merge(h):
     assert h.proposals("merge") == [] and "not proposed: CI is not green" in outcome.summary
 
 
+def test_closed_pr_is_recorded_and_nothing_else_runs(h):
+    h.review_llm.responses = [review_submit()]
+    h.opened()
+    h.ci(OLD, "success")
+    calls, proposals = h.model_calls(), h.store.proposals(REPO, 9)
+    h.world.state, h.world.merged = "closed", True
+    payload = sample("pull_request.opened.json")
+    payload["action"] = "closed"
+    payload["pull_request"].update(state="closed", merged=True)
+    outcome = h.send("pull_request", payload)
+    assert outcome.route == ["record"]
+    assert h.model_calls() == calls and len(h.store.proposals(REPO, 9)) == len(proposals)
+    assert outcome.proposals == [] and outcome.executions == [] and outcome.summary == ""
+
+
 # --- stale state (pull_request.synchronize.json) ---------------------------------------------
 
 @pytest.mark.parametrize("order", ["review_then_ci", "ci_then_review"])
