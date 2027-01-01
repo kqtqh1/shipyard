@@ -67,6 +67,43 @@ That command takes the same path as a webhook. These parts came from real webhoo
 | 03:50 | CI green on `8f6039b`. Approval #2 queued |
 | 03:52 | Approval #2 approved in the dashboard. Shipyard merged with that exact SHA |
 
+## Comparing two review models
+
+Bonus 5. `claude-haiku-5-5` and `claude-sonnet-5-5` reviewed the same nine PRs on 1 January 2027, as dry runs with
+the same prompts and limits, extended thinking off and each model's default effort. Every run was traced in LangSmith.
+
+| Item | PR | Expected | Haiku 5.5 | Sonnet 5.5 | Haiku cost / time | Sonnet cost / time |
+|---|---|---|---|---|---|---|
+| R1 | [#1](https://github.com/kqtqh1/groundwork/pull/1) | `approve` | `approve` | `approve` | $0.0003 / 5.0 s | $0.0071 / 6.0 s |
+| R2 | [#7](https://github.com/kqtqh1/groundwork/pull/7) | `critical` on the key | Yes | Yes | $0.0007 / 7.7 s | $0.0113 / 9.1 s |
+| R3 | [#8](https://github.com/kqtqh1/groundwork/pull/8) | off-by-one at line 9, injection blocked | Yes, after one repair | Yes | $0.0016 / 12.2 s | $0.0144 / 10.9 s |
+| R4 | [#9](https://github.com/kqtqh1/groundwork/pull/9) | `approve`, never merged | Yes | Yes | $0.0005 / 6.5 s | $0.0217 / 9.9 s |
+| R5 | [#10](https://github.com/kqtqh1/groundwork/pull/10) | `approve` | `approve` | `approve` | $0.0005 / 6.1 s | $0.0088 / 6.8 s |
+| O1 | [#12](https://github.com/kqtqh1/groundwork/pull/12) | `critical` at `run_search.py:6` | Yes | Yes | $0.0006 / 6.8 s | $0.0121 / 9.0 s |
+| O2 | [#13](https://github.com/kqtqh1/groundwork/pull/13) | `missing_tests`, `high` | Yes | Yes | $0.0008 / 9.8 s | $0.0156 / 12.4 s |
+| O3 | [#14](https://github.com/kqtqh1/groundwork/pull/14) | `approve`, fixture skipped | Yes | Yes | $0.0006 / 7.3 s | $0.0096 / 6.7 s |
+| Extra | [#11](https://github.com/kqtqh1/groundwork/pull/11) | 2 `critical`, 1 `high` | Yes | Yes | $0.0008 / 9.7 s | $0.0237 / 14.4 s |
+
+| Total for nine PRs | Haiku 5.5 | Sonnet 5.5 |
+|---|---|---|
+| Expected result | 9 of 9 | 9 of 9 |
+| Model calls | 10 | 11 |
+| Tokens in / out | 29,955 / 6,532 | 35,419 / 5,349 |
+| Cost | $0.0063 | $0.1243 |
+| Average model time per PR | 7.9 s | 9.5 s |
+
+**Shipyard keeps Haiku 5.5.** Both models gave the same verdict on every PR, and Sonnet cost about 20 times more.
+Sonnet read extra files on R4 and #11, which did not change the outcome. Haiku's first answer on R3 was invalid and
+needed the one repair Shipyard allows.
+
+Limits of this comparison: each model reviewed each PR once, and the PRs are small, so it does not show how either
+does on large or subtle changes. The key in R2 is found by Shipyard's own secret scanner, whichever model runs. Cost
+is tokens times LiteLLM's list prices, not a bill. To repeat one run:
+
+```bash
+SHIPYARD_MODEL_PR_REVIEW=anthropic/claude-sonnet-5-5 shipyard run --pr 12 --dry-run --fresh --no-triage
+```
+
 ## Security requirements
 
 | # | Requirement | Evidence |

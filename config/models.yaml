@@ -10,6 +10,8 @@ roles:
 model_params:
   anthropic/claude-haiku-5-5:
     thinking: {type: disabled}   # thinking blocks aren't replayed; no temperature (Haiku 5.5 rejects it)
+  anthropic/claude-sonnet-5-5:
+    thinking: {type: between_tools}   # thinking off; this model rejects `disabled`
   groq/openai/gpt-oss-120b:
     temperature: 0
     reasoning_effort: low

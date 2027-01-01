@@ -76,6 +76,11 @@ the nine security requirements are in [docs/coverage_results.md](docs/coverage_r
    false positive, and `MERGE-INJECTION` comes before the protected-path rule. The PR removes `.shipyard/**`
    from `protected_paths`, yet Shipyard still applied `protected-path`, so it used the policy on `main`.
 
+### Two review models compared
+
+On the nine review PRs, `claude-haiku-5-5` and `claude-sonnet-5-5` gave the same verdicts. Haiku cost $0.006 in total
+and Sonnet $0.124, so Shipyard uses Haiku. [Full comparison](docs/coverage_results.md#comparing-two-review-models).
+
 ### Issues found in live testing
 
 **Closed PR events failed (fixed).** When PR #10 was merged, the `pull_request.closed` delivery ended as `failed`
