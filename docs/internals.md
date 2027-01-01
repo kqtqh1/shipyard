@@ -641,7 +641,7 @@ PR head ─► plan ─────────────────► llm �
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                             # mocked: 629 tests, no network, no LLM
+.venv/bin/pytest -q                             # mocked: 633 tests, no network, no LLM
 SHIPYARD_LIVE_PR=<n> .venv/bin/pytest -m live   # live GitHub: real App, read-only, 3 tests
 .venv/bin/pytest -m llm -v                      # live LLM: triage on C1-C5 logs (6), review of R1-R5/O1-O2 (8)
 ```
@@ -746,9 +746,9 @@ as text only, never as HTML.
 
 ### Closed pull requests
 
-A `pull_request.closed` event is recorded and nothing else runs: no agent, comment or write. Pending
-approvals for the PR are withdrawn and it shows as "Merged" or "Closed". Reopening it queues a new
-approval once it qualifies again.
+A `pull_request.closed` event runs no agent and makes no decision. It only updates the summary comment, if
+Shipyard had posted one, to say the PR was merged or closed. Pending approvals for the PR are withdrawn and it
+shows as "Merged" or "Closed". Reopening it queues a new approval once it qualifies again.
 
 ### Approvals
 

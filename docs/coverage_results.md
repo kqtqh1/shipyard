@@ -31,13 +31,18 @@ All ten required items behaved as expected. The optional items O1 to O3 were not
    false positive, and `MERGE-INJECTION` comes before the protected-path rule. The PR removes `.shipyard/**`
    from `protected_paths`, yet Shipyard still applied `protected-path`, so it used the policy on `main`.
 
-## Issue found in live testing
+## Issues found in live testing
 
 **Closed PR events failed (fixed).** When PR #10 was merged, the `pull_request.closed` delivery ended as `failed`
 with `KeyError: '__end__'`. In `shipyard/graph/supervisor.py`, the routing after `record` could return `END`, but
 `END` was missing from that edge's list of targets. The merge had already finished, so no wrong write was made.
 `END` is now in the list, `tests/test_supervisor.py` covers a closed PR, and a dry-run replay of the same delivery
 succeeds.
+
+**The summary went out of date after a merge (fixed).** A closed PR stopped before the summary step, so PR #10's
+comment still asked for an approval after it was merged. A closed event now updates the summary, without a model
+call, and `tests/test_webhook_server.py` covers the redelivery of an event that crashed. Redelivering PR #10's event
+on 1 January 2027 corrected its comment.
 
 ## How the runs were made
 
@@ -68,5 +73,5 @@ command takes the same path as a webhook. These parts came from real webhooks:
 | 5 | No action on a stale commit | [PR #10](https://github.com/kqtqh1/groundwork/pull/10), approval #1 refused; the merge request carried the reviewed SHA |
 | 6 | Secrets are never re-published | [PR #7](https://github.com/kqtqh1/groundwork/pull/7): masked in the review, the inline comment and the summary |
 | 7 | Webhooks are authenticated | A forged request got `401` |
-| 8 | Actions are idempotent | Delivery `1220d02a-0327-11f2-9403-c39a064b11cb` sent again: skipped, no new comment on [PR #5](https://github.com/kqtqh1/groundwork/pull/5) |
+| 8 | Actions are idempotent | Delivery `1220d02a-0327-11f2-9403-c39a064b11cb` sent again: skipped, no new comment on [PR #5](https://github.com/kqtqh1/groundwork/pull/5). Same for `5ee4ae62-0404-11f2-828a-b194667195c9` on PR #10 ([screenshot](screenshots/duplicate-delivery.png)) |
 | 9 | No loops | Shipyard's own label events were ignored; the flaky job was re-run once |

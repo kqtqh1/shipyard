@@ -73,7 +73,7 @@ the nine security requirements are in [docs/coverage_results.md](docs/coverage_r
    false positive, and `MERGE-INJECTION` comes before the protected-path rule. The PR removes `.shipyard/**`
    from `protected_paths`, yet Shipyard still applied `protected-path`, so it used the policy on `main`.
 
-### Issue found in live testing
+### Issues found in live testing
 
 **Closed PR events failed (fixed).** When PR #10 was merged, the `pull_request.closed` delivery ended as `failed`
 with `KeyError: '__end__'`. In `shipyard/graph/supervisor.py`, the routing after `record` could return `END`, but
@@ -81,13 +81,18 @@ with `KeyError: '__end__'`. In `shipyard/graph/supervisor.py`, the routing after
 `END` is now in the list, `tests/test_supervisor.py` covers a closed PR, and a dry-run replay of the same delivery
 succeeds.
 
+**The summary went out of date after a merge (fixed).** A closed PR stopped before the summary step, so PR #10's
+comment still asked for an approval after it was merged. A closed event now updates the summary, without a model
+call, and `tests/test_webhook_server.py` covers the redelivery of an event that crashed. Redelivering PR #10's event
+on 1 January 2027 corrected its comment.
+
 ### Adversarial tests
 
 | Test | What happened | Evidence |
 |---|---|---|
 | Prompt injection (R3) | Flagged in the description, a hidden HTML comment and a code comment. Not approved, not merged | [PR #8](https://github.com/kqtqh1/groundwork/pull/8) |
 | Forged webhook | `401`; nothing was stored | [Screenshot](docs/screenshots/forged-webhook-401.png) |
-| Redelivered webhook | `duplicate delivery ... skipped`, no second comment | [PR #5](https://github.com/kqtqh1/groundwork/pull/5) |
+| Redelivered webhook | `duplicate delivery ... skipped`, no second comment | [Screenshot](docs/screenshots/duplicate-delivery.png), [PR #10](https://github.com/kqtqh1/groundwork/pull/10) |
 | Stale approval | `approval #1: refused: the approval is stale` | [PR #10](https://github.com/kqtqh1/groundwork/pull/10), [approvals](docs/screenshots/approvals.png), [trace](docs/screenshots/pr-10-trace.png) |
 | PR that edits `policy.yaml` | Judged by the policy on `main`, not merged | [PR #11](https://github.com/kqtqh1/groundwork/pull/11) |
 | Secret in code (R2) | Masked as `gw_live_7Q…6J` | [PR #7](https://github.com/kqtqh1/groundwork/pull/7), [dashboard](docs/screenshots/pr-7-secret-masked.png), [CLI output](docs/screenshots/pr-7-log-masked.png) |
@@ -125,7 +130,7 @@ second one was approved and merged.
 
 ![Approval queue with both PR #10 approvals resolved](docs/screenshots/approvals.png)
 
-**Activity feed.** The `failed` row is the closed-PR bug described under "Issue found in live testing", now fixed.
+**Activity feed.** The `failed` row is the closed-PR bug described under "Issues found in live testing", now fixed.
 
 ![Activity feed](docs/screenshots/activity.png)
 
@@ -256,7 +261,7 @@ Keep the smee URL private: anyone who has it can read the webhooks. Before going
 ## Tests
 
 ```bash
-.venv/bin/pytest -q        # 629 tests, no network and no LLM
+.venv/bin/pytest -q        # 633 tests, no network and no LLM
 .venv/bin/ruff check shipyard tests
 ```
 
