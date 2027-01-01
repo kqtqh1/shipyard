@@ -4,6 +4,7 @@ trace, workflow `types`, the sign-in throttle and the request body limit."""
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 
 import httpx
@@ -74,9 +75,10 @@ def test_closing_a_pr_withdraws_its_approval_and_reopening_queues_a_new_one(dash
     assert [(a["id"], a["state"]) for a in approvals["resolved"]] == [(pending["id"], "withdrawn")]
     assert "closed" in approvals["resolved"][0]["decision_reason"]
     assert statuses(s) == ["Closed"]
-    # recorded only: no model call, no comment or other write
+    # no model call, and one write: the summary no longer asks for an approval
     assert len(s.review_llm.requests) + len(s.triage_llm.requests) == calls
-    assert len(s.world.writes) == writes
+    (write,) = s.world.writes[writes:]
+    assert "/comments" in write.url.path and "closed without merging" in json.loads(write.content)["body"]
 
     s.world.state = "open"
     reopened = sample("pull_request.opened.json")

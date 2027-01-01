@@ -322,6 +322,13 @@ def build_supervisor(deps: SupervisorDeps):
         stored_review = store.review_for(repo, pr.number, head)
         injection = combined_injection(state, stored_review)
         merge = merge_state(state, head)[0]
+        merge_decision = state.get("merge_decision") if head == pr.head_sha else None
+        closed = None
+        if ctx.event.action == "closed":  # the policy node didn't run: show the last decision on record
+            mode = "dry_run" if ctx.dry_run else "live"
+            closed = "merged" if pr.merged else "closed"
+            merge_decision = next((d for d in reversed(store.decisions(repo, pr.number)) if d["action"] == "merge"
+                                   and d["head_sha"] == head and d["mode"] == mode), None)
         stale_notes = []
         if state["invalidated"]:
             stale_notes.append("A new push superseded earlier commits: their review, CI triage and pending "
@@ -332,11 +339,11 @@ def build_supervisor(deps: SupervisorDeps):
             triage=store.triage_for(repo, pr.number, head), review=stored_review,
             injection_suspected=injection.suspected, injection_where=sorted({h.where for h in injection.hits}),
             merge=merge, stale_notes=stale_notes, policy_problem=problem,
-            merge_decision=state.get("merge_decision") if head == pr.head_sha else None,
-            reruns=store.reruns_for(repo, pr.number, head))
+            merge_decision=merge_decision, reruns=store.reruns_for(repo, pr.number, head), closed=closed)
         body = mask_strings(body, state["secrets"])
         proposals = list(state["proposals"])
-        if not state["duplicate"]:
+        # Also for a redelivered `closed` event: its first attempt may have stopped before the summary was stored.
+        if not state["duplicate"] or closed:
             digest = hashlib.sha256(body.encode()).hexdigest()[:12]
             key = _key(repo, pr.number, head, "summary", digest)
             status = store.add_proposal(key, repo, pr.number, head, "supervisor", "update_summary_comment",
@@ -361,8 +368,12 @@ def build_supervisor(deps: SupervisorDeps):
     # -- routing (plain code) ---------------------------------------------------------------------
 
     def route_after_record(state: SupervisorState) -> str:
-        if state["ctx"].event.action == "closed":
-            return END  # recorded only: no agents, proposals, comment or writes
+        ctx = state["ctx"]
+        if ctx.event.action == "closed":
+            # No agents and no decisions. Only a summary Shipyard already posted is updated, so it stops asking
+            # for an approval. A PR that is open again is left to its `reopened` event.
+            posted = any(p["action"] == "update_summary_comment" for p in store.proposals(repo, ctx.pr.number))
+            return "summarize" if posted and ctx.pr.state != "open" else END
         if state["duplicate"]:
             return "policy"
         return "triage" if state["triage_jobs"] else "decide"
@@ -516,7 +527,8 @@ def build_supervisor(deps: SupervisorDeps):
     graph.add_node("summarize", summarize)
     graph.add_node("execute", execute)
     graph.add_edge(START, "record")
-    graph.add_conditional_edges("record", route_after_record, ["triage", "decide", "policy", END])
+    graph.add_conditional_edges("record", route_after_record,
+                                ["triage", "decide", "policy", "summarize", END])
     graph.add_edge("triage", "decide")
     graph.add_conditional_edges("decide", route_after_decide, ["review", "gate"])
     graph.add_edge("review", "gate")

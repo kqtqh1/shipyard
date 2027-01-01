@@ -154,15 +154,16 @@ class Executor:
         proposals.sort(key=lambda p: (ORDER.get(p["action"], 9), p["id"]))
         records: list[ExecutionRecord] = []
 
-        # Labels from facts, not from an agent: the merge rules' (C5: protected-path even with red CI), and
-        # injection found by the live scan (a description edited after the review is labelled too).
-        merge_view = decide(ActionRequest(action="merge", sha=facts.head_sha), facts, snap.policy, snap.policy_problem)
-        # the head's merge decision, kept even when no merge is proposed (so "Blocked · rule" is on record)
-        self.store.record_decision(self.repo, facts.pr, facts.head_sha, "merge", merge_view, mode=self.mode,
-                                   delivery_id=delivery_id)
-        labels = list(merge_view.labels) + ([INJECTION_LABEL] if facts.injection_suspected else [])
-        if labels:
-            records.append(self._labels(snap, labels, "policy facts: " + merge_view.rule_id, delivery_id))
+        if facts.pr_state == "open" and not facts.merged:  # once closed, the last decision stays the one on record
+            # Labels from facts, not from an agent: the merge rules' (C5: protected-path even with red CI), and
+            # injection found by the live scan (a description edited after the review is labelled too).
+            merge_view = decide(ActionRequest(action="merge", sha=facts.head_sha), facts, snap.policy, snap.policy_problem)
+            # the head's merge decision, kept even when no merge is proposed (so "Blocked · rule" is on record)
+            self.store.record_decision(self.repo, facts.pr, facts.head_sha, "merge", merge_view, mode=self.mode,
+                                       delivery_id=delivery_id)
+            labels = list(merge_view.labels) + ([INJECTION_LABEL] if facts.injection_suspected else [])
+            if labels:
+                records.append(self._labels(snap, labels, "policy facts: " + merge_view.rule_id, delivery_id))
 
         for p in proposals:
             if p["action"] == "merge":

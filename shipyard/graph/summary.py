@@ -8,7 +8,7 @@ can't ping anyone and HTML comments can't hide content or fake the marker.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 from shipyard.graph.ci import CIStatus
 
@@ -73,12 +73,14 @@ def render_summary(
     policy_problem: str | None,
     merge_decision: dict[str, Any] | None = None,
     reruns: list[dict[str, Any]] | None = None,
+    closed: Literal["merged", "closed"] | None = None,
 ) -> str:
     """`merge` is {"proposed": bool, "waiting_for": [...], "blocked_because": [...]}.
 
     `merge_decision` is the policy engine's decision for merging the head ({outcome, rule_id, reasons,
     labels}), or None when it was not evaluated. `reruns` are the re-runs Shipyard requested for the head
-    (store.reruns_for), each with its outcome once the next attempt finished."""
+    (store.reruns_for), each with its outcome once the next attempt finished. `closed` says how a PR that is
+    no longer open ended; `merge_decision` is then the last one on record."""
     reruns = reruns or []
     lines = [SUMMARY_MARKER, f"### Shipyard: PR #{pr} at `{head_sha[:12]}`", "", "| | |", "|---|---|",
              f"| CI | {_ci_line(ci)} |"]
@@ -93,7 +95,9 @@ def render_summary(
         lines.append(f"| Prompt injection | **suspected** in {', '.join(neutralize(w, 40) for w in injection_where)} |")
     else:
         lines.append("| Prompt injection | none found |")
-    if merge["proposed"] and merge_decision is not None:
+    if closed:
+        merge_line = "**merged**" if closed == "merged" else "closed without merging"
+    elif merge["proposed"] and merge_decision is not None:
         merge_line = {"ALLOW": "allowed: Shipyard merges this commit",
                       "NEEDS_APPROVAL": "queued for human approval",
                       "BLOCK": "blocked: Shipyard will not merge this commit"}[merge_decision["outcome"]]
@@ -111,10 +115,13 @@ def render_summary(
         policy_line = "not evaluated yet"
     else:
         policy_line = f"`policy.yaml` from main; merge rule `{merge_decision['rule_id']}` ({merge_decision['outcome']})"
+        if closed:  # the Merge row no longer carries the reasons
+            policy_line += f": {neutralize('; '.join(merge_decision['reasons']), 200)}"
         if merge_decision["labels"]:
             policy_line += "; labels " + ", ".join(f"`{label}`" for label in merge_decision["labels"])
     lines.append(f"| Policy | {policy_line} |")
-    todo = human_todo(ci, triage, review, injection_suspected, merge, merge_decision, reruns)
+    todo = ([f"Nothing: this PR is {closed}."] if closed else
+            human_todo(ci, triage, review, injection_suspected, merge, merge_decision, reruns))
     lines += ["", f"**What a human needs to do:** {' '.join(todo)}"]
     if stale_notes:
         lines += ["", *[f"_{note}_" for note in stale_notes]]

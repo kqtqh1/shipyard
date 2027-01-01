@@ -254,19 +254,40 @@ def test_failed_ci_never_proposes_a_merge(h):
     assert h.proposals("merge") == [] and "not proposed: CI is not green" in outcome.summary
 
 
-def test_closed_pr_is_recorded_and_nothing_else_runs(h):
+def closed_payload(merged: bool) -> dict:
+    payload = sample("pull_request.opened.json")
+    payload["action"] = "closed"
+    payload["pull_request"].update(state="closed", merged=merged)
+    return payload
+
+
+@pytest.mark.parametrize("merged, line", [(True, "| Merge | **merged** |"), (False, "| Merge | closed without merging |")])
+def test_closed_pr_only_updates_the_summary(h, merged, line):
     h.review_llm.responses = [review_submit()]
     h.opened()
     h.ci(OLD, "success")
-    calls, proposals = h.model_calls(), h.store.proposals(REPO, 9)
-    h.world.state, h.world.merged = "closed", True
-    payload = sample("pull_request.opened.json")
-    payload["action"] = "closed"
-    payload["pull_request"].update(state="closed", merged=True)
-    outcome = h.send("pull_request", payload)
-    assert outcome.route == ["record"]
-    assert h.model_calls() == calls and len(h.store.proposals(REPO, 9)) == len(proposals)
-    assert outcome.proposals == [] and outcome.executions == [] and outcome.summary == ""
+    calls, merges = h.model_calls(), h.proposals("merge")
+    h.world.state, h.world.merged = "closed", merged
+    outcome = h.send("pull_request", closed_payload(merged))
+    assert outcome.route == ["record", "summarize"] and h.model_calls() == calls
+    assert [p.action for p in outcome.proposals] == ["update_summary_comment"]
+    assert len(h.proposals("merge")) == len(merges) and h.proposals("merge", state="proposed") == []
+    assert line in outcome.summary and "CI | **success**" in outcome.summary
+    assert "Approve or reject" not in outcome.summary and "queued for human approval" not in outcome.summary
+    assert "**What a human needs to do:** Nothing: this PR is " in outcome.summary
+
+
+def test_closing_a_pr_shipyard_never_summarized_writes_nothing(h):
+    h.world.state = "closed"
+    outcome = h.send("pull_request", closed_payload(False))
+    assert outcome.route == ["record"] and outcome.proposals == [] and outcome.summary == ""
+
+
+def test_a_late_closed_event_for_a_reopened_pr_leaves_the_summary_alone(h):
+    h.review_llm.responses = [review_submit()]
+    h.opened()
+    outcome = h.send("pull_request", closed_payload(False))  # GitHub already says "open" again
+    assert outcome.route == ["record"] and outcome.proposals == []
 
 
 # --- stale state (pull_request.synchronize.json) ---------------------------------------------

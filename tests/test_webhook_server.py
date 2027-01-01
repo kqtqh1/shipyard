@@ -22,7 +22,9 @@ from review_scenarios import review_submit
 from test_supervisor import BUG, CODE_BUG, OLD, World
 from triage_scenarios import ScriptedLLM, submit
 
+import shipyard.graph.supervisor as supervisor_module
 from conftest import API, sample
+from shipyard.actions import build_executor
 from shipyard.agents.ci_triage import CITriageAgent, TriageDeps
 from shipyard.agents.pr_review import PRReviewAgent, ReviewDeps
 from shipyard.api.app import create_app
@@ -164,6 +166,42 @@ def test_a_failed_delivery_is_processed_again_when_redelivered(make_server):
     response = s.opened(delivery)
     assert response.status_code == 202 and response.json()["redelivery"] is True
     assert s.delivery(delivery)["status"] == "done"
+
+
+def test_a_closed_event_that_crashed_updates_the_summary_when_redelivered(make_server, settings, reader, monkeypatch):
+    """PR #10 on groundwork: merged after an approval, then its `closed` delivery failed after it was recorded."""
+    s = make_server()
+    s.world.ci(OLD, "success")
+    s.review_llm.responses = [review_submit()]
+    s.opened()
+    assert "Approve or reject the merge" in s.summaries()[0]["body"]
+    store = Store(s.db)
+    executor = build_executor(settings, store, reader, dry_run=False, http=httpx.Client(base_url=API))
+    assert executor.approve(store.approvals(REPO)[0]["id"], "lead").status == "merged"
+    s.world.state = "closed"
+    payload = sample("pull_request.opened.json")
+    payload["action"] = "closed"
+    payload["pull_request"].update(state="closed", merged=True)
+
+    delivery = str(uuid.uuid4())
+    with monkeypatch.context() as m:
+        m.setattr(supervisor_module, "render_summary", lambda **_: 1 / 0)
+        s.send("pull_request", payload, delivery)
+    assert s.delivery(delivery)["status"] == "failed"
+    writes, decisions = len(s.world.writes), store.decisions(REPO, 9)
+
+    assert s.send("pull_request", payload, delivery).json()["redelivery"] is True
+    assert s.delivery(delivery)["status"] == "done"
+    (summary,) = s.summaries()  # the same comment, edited
+    assert "| Merge | **merged** |" in summary["body"] and "Nothing: this PR is merged." in summary["body"]
+    assert "merge rule `MERGE-T1-DEFAULT`" in summary["body"] and "Approve or reject" not in summary["body"]
+    assert len(s.world.writes) == writes + 1 and len(s.review_llm.requests) == 1
+    assert [d for d in store.decisions(REPO, 9) if d["action"] == "merge"] == [d for d in decisions if d["action"] == "merge"]
+
+    again = s.send("pull_request", payload, delivery)
+    assert again.status_code == 200 and again.json()["status"] == "duplicate"
+    assert len(s.world.writes) == writes + 1
+    store.close()
 
 
 def test_unfinished_deliveries_are_picked_up_after_a_restart(make_server):
